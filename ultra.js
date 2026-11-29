@@ -1,6 +1,6 @@
-// Ultra Dashboard Phase 5 frontend. No build step.
+// Ultra Dashboard Phase 6 frontend. No build step.
 // Reads: Supabase selects + realtime subscriptions + auth.
-// WRITE ALLOWLIST (Phases 2-5 — Isaac-click + confirm only, nothing
+// WRITE ALLOWLIST (Phases 2-6 — Isaac-click + confirm only, nothing
 // else):
 //   (a) jobs INSERT via insertJob() — the one shared code path for
 //       Retry / Re-run, Dispatch (global + follow-up), AND the
@@ -8,8 +8,9 @@
 //   (b) jobs UPDATE of status to 'cancelled' in cancelJob() — one job id.
 // No other inserts/updates/deletes/upserts/RPC anywhere in this file,
 // and it writes nothing to Bot HQ or Muse Dash. localStorage keys:
-// 'ultra-followups-v1' (on-device follow-up links) and
-// 'ultra-skill-proposals-v1' (Phase 5, on-device skill proposals).
+// 'ultra-followups-v1' (on-device follow-up links),
+// 'ultra-skill-proposals-v1' (Phase 5, on-device skill proposals), and
+// 'ultra-mode-v1' (Phase 6, on-device mode choice -- view state only).
 // fetch(): NONE anywhere in this file. skills.sh's JSON search API
 // sends no Access-Control-Allow-Origin header (verified 2026-11-28,
 // GET + OPTIONS preflight), so a browser fetch from this origin is
@@ -154,6 +155,46 @@
     const m = displayMachine(job);
     return (m === "idw-m1-mac" || m === "idw-2") ? m : "idw-2";
   }
+
+  // ---------- Dashboard mode (Phase 6, on-device only) ----------
+  // A view filter over the SAME data and the SAME render functions.
+  // "build" is the Phase 1-5 layout (Needs Isaac -> Board -> Fleet ->
+  // Adapters). "ops" reorders to Needs Isaac -> Fleet -> Adapters ->
+  // Board and emphasizes the New Dispatch button (primary lime) and
+  // the Bot HQ adapter card (accent border), because Ops is where
+  // dispatch and the fleet / Bot HQ links do the day's work. Ordering
+  // is pure CSS: flex `order` under a mode class on #app (see the
+  // Phase 6 section of ultra.css). Switching modes changes ONLY that
+  // class, the toggle buttons' state, the dispatch emphasis class,
+  // and this one stored key -- no Supabase reads or writes, no
+  // re-subscribe, no re-render. The saved mode is applied at script
+  // start, before the first render, so the signed-in view opens in
+  // the saved order.
+  const MODE_KEY = "ultra-mode-v1";
+  let currentMode = "build";
+  function loadMode() {
+    try { return localStorage.getItem(MODE_KEY) === "ops" ? "ops" : "build"; }
+    catch { return "build"; }
+  }
+  function applyMode(mode, persist) {
+    currentMode = mode === "ops" ? "ops" : "build";
+    const app = $("app");
+    app.classList.toggle("mode-ops", currentMode === "ops");
+    app.classList.toggle("mode-build", currentMode !== "ops");
+    const bBtn = $("mode-build"), oBtn = $("mode-ops");
+    bBtn.classList.toggle("active", currentMode === "build");
+    bBtn.setAttribute("aria-pressed", String(currentMode === "build"));
+    oBtn.classList.toggle("active", currentMode === "ops");
+    oBtn.setAttribute("aria-pressed", String(currentMode === "ops"));
+    $("new-dispatch").classList.toggle("dispatch-primary", currentMode === "ops");
+    if (persist) {
+      try { localStorage.setItem(MODE_KEY, currentMode); }
+      catch { /* storage unavailable: the mode simply is not kept */ }
+    }
+  }
+  $("mode-build").addEventListener("click", () => applyMode("build", true));
+  $("mode-ops").addEventListener("click", () => applyMode("ops", true));
+  applyMode(loadMode(), false);
 
   function parentOf(id) { return loadFollowups()[id] || null; }
   function childrenOf(id) {

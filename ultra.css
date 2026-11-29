@@ -425,3 +425,56 @@ input:focus { border-color: var(--lime); box-shadow: 0 0 0 3px var(--lime-tint);
 a.cta.finder-search { text-decoration: none; display: inline-flex; align-items: center; }
 #f-candidates { margin-top: 14px; }
 .proposal-link { color: var(--lime); font-size: 0.9rem; font-weight: 600; display: inline-block; margin-top: 8px; }
+
+/* ---------- Phase 6: Ops / Build modes ---------- */
+.mode-toggle {
+  display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--glass-rim);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.mode-btn {
+  min-height: 36px; padding: 0 16px; border-radius: 999px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--text-2); font-weight: 600; font-size: 0.92rem;
+  transition: transform 160ms var(--ease-out), background 160ms, color 160ms;
+}
+.mode-btn:active { transform: scale(0.96); }
+.mode-btn.active {
+  color: var(--on-lime);
+  background: linear-gradient(180deg, var(--lime-hi), var(--lime) 55%, var(--lime-lo));
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 6px 14px -8px rgba(120, 220, 40, 0.55);
+}
+
+/* Section order (flex `order` on .scroll-view children). Build keeps
+   the Phase 1-5 order; Ops moves Fleet and Adapters above the Board.
+   Needs Isaac is first in both modes; the status line stays last. */
+#app.mode-build #sec-needs { order: 1; }
+#app.mode-build #sec-board { order: 2; }
+#app.mode-build #sec-fleet { order: 3; }
+#app.mode-build #sec-adapters { order: 4; }
+#app.mode-ops #sec-needs { order: 1; }
+#app.mode-ops #sec-fleet { order: 2; }
+#app.mode-ops #sec-adapters { order: 3; }
+#app.mode-ops #sec-board { order: 4; }
+.scroll-view > .status { order: 5; }
+
+/* Ops emphasis: New Dispatch becomes the primary (lime) action. */
+#new-dispatch.dispatch-primary {
+  color: var(--on-lime);
+  background:
+    radial-gradient(120% 90% at 28% -20%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(180deg, var(--lime-hi), var(--lime) 55%, var(--lime-lo));
+  border-color: rgba(255, 255, 255, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -3px 8px rgba(36, 90, 0, 0.35),
+    0 14px 30px -10px rgba(120, 220, 40, 0.5),
+    0 4px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* Ops emphasis: the Bot HQ adapter card carries the accent border. */
+#app.mode-ops #adapter-bothq-card {
+  border-color: var(--lime-rim);
+  box-shadow: 0 0 0 1px var(--lime-rim), 0 12px 26px -14px rgba(120, 220, 40, 0.45);
+}

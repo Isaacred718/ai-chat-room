@@ -1,23 +1,10 @@
-// AI Chat Room frontend. No build step. Data protection is Supabase Auth + RLS.
+// AI Chat Room frontend: the view layer. No build step. Data protection is Supabase Auth + RLS.
 // Slack-style shell: Status tab, Direct Messages tab, Channels tab (#general + #dispatch).
+// Views read stores and dispatch actions (flux/actions.js). They never write store state.
 (() => {
   const cfg = window.CHAT_CONFIG || {};
   const $ = (id) => document.getElementById(id);
 
-  // lane = value stored in jobs.lane (null => no live lane)
-  const PARTICIPANTS = [
-    { lane: "muse", name: "Muse", role: "conductor", machine: "idw-2" },
-    { lane: "duet", name: "Claude Duet", role: "Claude Code on M1 Mac", machine: "idw-m1-mac" },
-    { lane: "codex", name: "Codex", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "opencode", name: "OpenCode", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "grok", name: "Grok", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "hermes", name: "Hermes", role: "Mac-only lane", machine: "idw-m1-mac" },
-    { lane: "meta", name: "Meta AI", role: "Live via meta.ai on M1 Mac", machine: "idw-m1-mac" },
-  ];
-  const MACHINES = [
-    { id: "idw-2", label: "IDW-2" },
-    { id: "idw-m1-mac", label: "M1 Mac" },
-  ];
   const PRESENCE_FRESH_MS = 3 * 60 * 1000;
 
   // Per-participant colors: avatar, name, and message tint all key off these.
@@ -54,13 +41,13 @@
     let list = null;
     for (const raw of String(text || "").split("\n")) {
       const line = raw.replace(/\s+$/, "");
-      const bullet = line.match(/^\s*(?:[-\u2022*]|\d+[.)])\s+(.*)$/);
+      const bullet = line.match(/^\s*(?:[-•*]|\d+[.)])\s+(.*)$/);
       if (bullet) {
         if (!list) { list = document.createElement("div"); list.className = "rich-list"; el.append(list); }
         const item = document.createElement("div"); item.className = "rich-item";
         const mark = document.createElement("span"); mark.className = "rich-mark";
         const t = line.trimStart();
-        mark.textContent = /^\d/.test(t) ? t.split(/\s/)[0] : "\u2022";
+        mark.textContent = /^\d/.test(t) ? t.split(/\s/)[0] : "•";
         const span = document.createElement("span");
         appendInline(span, bullet[1]);
         item.append(mark, span); list.append(item);
@@ -80,109 +67,18 @@
     document.body.textContent = "Missing supabase-js or config.js";
     return;
   }
+  const {
+    AppDispatcher, Actions, SessionStore, MessagesStore, JobsStore, ParticipantsStore, ViewStore,
+  } = window.Flux;
   const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
-
-  const messages = new Map(); // id -> row
-  const jobs = new Map();     // id -> row
-  const presence = new Map(); // machine -> row
-  let channel = null;
-  let clearArmed = false;
-  let clearTimer = null;
-
-  // ---------- view state ----------
-  let tab = "channels";       // 'status' | 'dms' | 'channels'
-  let dmLane = undefined;     // undefined = DM list; otherwise a lane string or 'meta'
-  let activeChannel = "general"; // null = channel list; 'general' | 'dispatch'
-
-  function setStatus(text) { $("status").textContent = text || ""; }
-
-  // ---------- auth gate ----------
-  function showApp(signedIn) {
-    $("login").hidden = signedIn;
-    $("app").hidden = !signedIn;
-  }
-
-  async function onSession(session) {
-    showApp(!!session);
-    if (!session) { teardown(); return; }
-    await loadAll();
-    subscribe();
-    renderAll();
-  }
-
-  $("login-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    $("login-error").textContent = "";
-    const { error } = await sb.auth.signInWithPassword({
-      email: $("email").value.trim(),
-      password: $("password").value,
-    });
-    if (error) $("login-error").textContent = error.message;
-  });
-
-  $("sign-out").addEventListener("click", () => sb.auth.signOut());
-
-  let lastUser = null;
-  sb.auth.onAuthStateChange((_event, session) => {
-    const uid = session ? session.user.id : null;
-    if (uid === lastUser) return; // ignore token refreshes
-    lastUser = uid;
-    onSession(session);
-  });
-
-  // ---------- data ----------
-  async function loadAll() {
-    const [m, p, j] = await Promise.all([
-      sb.from("messages").select("*").order("created_at", { ascending: true }).limit(500),
-      sb.from("presence").select("*"),
-      sb.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
-    ]);
-    if (m.error) setStatus("Load messages failed: " + m.error.message);
-    if (p.error) setStatus("Load presence failed: " + p.error.message);
-    if (j.error) setStatus("Load jobs failed: " + j.error.message);
-    messages.clear(); presence.clear(); jobs.clear();
-    (m.data || []).forEach((r) => messages.set(r.id, r));
-    (p.data || []).forEach((r) => presence.set(r.machine, r));
-    (j.data || []).forEach((r) => jobs.set(r.id, r));
-  }
-
-  function subscribe() {
-    teardown();
-    channel = sb.channel("room")
-      .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, (payload) => {
-        if (payload.eventType === "DELETE") messages.delete(payload.old.id);
-        else messages.set(payload.new.id, payload.new);
-        renderAll();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "jobs" }, (payload) => {
-        if (payload.eventType === "DELETE") jobs.delete(payload.old.id);
-        else jobs.set(payload.new.id, payload.new);
-        renderAll();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "presence" }, (payload) => {
-        if (payload.eventType === "DELETE") presence.delete(payload.old.machine);
-        else presence.set(payload.new.machine, payload.new);
-        renderAll();
-      })
-      .subscribe();
-  }
-
-  function teardown() {
-    if (channel) { sb.removeChannel(channel); channel = null; }
-  }
+  Actions.init(sb);
 
   // ---------- helpers ----------
   function fmtTime(iso) {
     return iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   }
-  function sortedMessages() {
-    return [...messages.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
-  }
-  function sortedJobs() {
-    return [...jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  }
   function isOnline(machine) {
-    const p = presence.get(machine);
+    const p = ParticipantsStore.getPresence(machine);
     return !!p && p.online && p.checked_at && Date.now() - new Date(p.checked_at).getTime() < PRESENCE_FRESH_MS;
   }
   function dotClass(p) {
@@ -264,26 +160,155 @@
 
   // ---------- DM membership ----------
   function dmKey(p) { return p.lane === null ? "meta" : p.lane; }
+  function dmParticipant(lane) { return ParticipantsStore.getAll().find((x) => dmKey(x) === lane); }
   function dmRows(p) {
     const keys = p.lane === null ? ["meta", "Meta AI"] : [p.lane, p.name];
-    return sortedMessages().filter((r) => {
+    return MessagesStore.getSorted().filter((r) => {
       if (!keys.includes(r.agent)) return false;
-      const job = r.job_id ? jobs.get(r.job_id) : null;
+      const job = r.job_id ? JobsStore.getById(r.job_id) : null;
       if (job && job.kind === "dispatch") return false; // dispatches live in #dispatch
       return true;
     });
   }
 
+  // ---------- pane subscriptions ----------
+  // key(): everything the pane reads from SessionStore and ViewStore, or false
+  // when the pane is not on screen. A change from only those two stores repaints
+  // the pane only if its key changed. A data-store change always repaints it.
+  const panes = [];
+  function pane(stores, key, render) {
+    const p = { key, render, lastKey: undefined, dirty: false, dataDirty: false };
+    stores.forEach((store) => store.addListener(() => {
+      p.dirty = true;
+      if (store !== SessionStore && store !== ViewStore) p.dataDirty = true;
+    }));
+    panes.push(p);
+  }
+  function paint(p) {
+    const key = p.key();
+    const skip = key === false || (!p.dataDirty && key === p.lastKey);
+    p.dirty = false; p.dataDirty = false; p.lastKey = key;
+    if (!skip) p.render();
+  }
+  // One flush per dispatch, so a pane renders at most once per action.
+  // Subscriptions last as long as the page, so nothing unsubscribes.
+  AppDispatcher.onDispatchEnd(() => panes.filter((p) => p.dirty).forEach(paint));
+
+  // Key for a pane that is on screen only when signed in and `visible` is true.
+  const when = (visible, ...parts) => () =>
+    SessionStore.isSignedIn() && visible() ? JSON.stringify(parts.map((f) => f())) : false;
+  const onTab = (name) => () => ViewStore.getTab() === name;
+  const inDmThread = () => ViewStore.getTab() === "dms" && ViewStore.getDmLane() !== undefined;
+  const inDmList = () => ViewStore.getTab() === "dms" && ViewStore.getDmLane() === undefined;
+  const inChannel = (id) => () => ViewStore.getTab() === "channels" && ViewStore.getActiveChannel() === id;
+
+  // Registration order is paint order: layout first, so a thread is visible and
+  // the composer is in place before the thread measures its scroll position.
+
+  // ---------- rendering: shell ----------
+  pane(
+    [SessionStore, ViewStore],
+    () => JSON.stringify([SessionStore.isSignedIn(), ViewStore.getTab(),
+      ViewStore.getDmLane() ?? null, ViewStore.getActiveChannel()]),
+    () => {
+      const signedIn = SessionStore.isSignedIn();
+      $("login").hidden = signedIn;
+      $("app").hidden = !signedIn;
+      if (!signedIn) return;
+      const tab = ViewStore.getTab();
+      document.querySelectorAll(".tab").forEach((b) => {
+        if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
+      });
+      $("view-status").hidden = tab !== "status";
+      $("view-dms").hidden = tab !== "dms";
+      $("view-channels").hidden = tab !== "channels";
+      if (tab === "dms") {
+        const inThread = ViewStore.getDmLane() !== undefined;
+        $("dm-list-wrap").hidden = inThread;
+        $("dm-thread").hidden = !inThread;
+      }
+      if (tab === "channels") {
+        const active = ViewStore.getActiveChannel();
+        $("ch-list-wrap").hidden = active !== null;
+        $("ch-thread").hidden = active === null;
+        if (active !== null) {
+          $("ch-title").textContent = active === "general" ? "#general" : "#dispatch";
+          $("general-wrap").hidden = active !== "general";
+          $("dispatch-wrap").hidden = active === "general";
+        }
+      }
+    },
+  );
+
+  // ---------- rendering: composer placement ----------
+  function placeComposer() {
+    const composer = $("composer");
+    const status = $("status");
+    const inDm = inDmThread();
+    let slot = null;
+    if (inDm) slot = $("dm-thread").querySelector(".composer-slot");
+    if (inChannel("general")()) slot = $("general-wrap").querySelector(".composer-slot");
+    const home = slot || $("app");
+    // Move only when the parent changes: re-appending drops input focus.
+    if (composer.parentNode !== home) home.append(composer, status);
+    composer.hidden = !slot; status.hidden = !slot;
+    // DM mode: fixed recipient, no target picker. Channel mode: picker visible.
+    $("c-target").hidden = inDm;
+    const to = $("c-to");
+    to.hidden = !inDm;
+    if (inDm) {
+      const p = dmParticipant(ViewStore.getDmLane());
+      to.textContent = "To · " + (p ? p.name : "");
+    }
+  }
+  pane(
+    [SessionStore, ViewStore],
+    when(() => true, () => ViewStore.getTab(), () => ViewStore.getDmLane() ?? null, () => ViewStore.getActiveChannel()),
+    placeComposer,
+  );
+
+  // ---------- rendering: small panes ----------
+  pane(
+    [SessionStore, ViewStore],
+    () => ViewStore.getStatusText(),
+    () => { $("status").textContent = ViewStore.getStatusText(); },
+  );
+
+  pane(
+    [SessionStore],
+    () => SessionStore.getLoginError(),
+    () => { $("login-error").textContent = SessionStore.getLoginError(); },
+  );
+
+  pane(
+    [SessionStore, ViewStore],
+    () => String(ViewStore.isClearArmed()), // never the boolean false: that means "off screen"
+    () => {
+      const armed = ViewStore.isClearArmed();
+      const btn = $("clear-room");
+      btn.textContent = armed ? "Tap again to confirm" : "Clear room";
+      btn.classList.toggle("danger", armed);
+    },
+  );
+
+  pane([SessionStore, JobsStore], when(() => true), () => {
+    const active = JobsStore.getActiveCount();
+    const badge = $("jobs-badge");
+    badge.hidden = active === 0;
+    badge.textContent = active ? String(active) : "";
+  });
+
   // ---------- rendering: status ----------
-  function renderStatus() {
-    $("st-machines").replaceChildren(...MACHINES.map((m) => {
+  pane([SessionStore, ViewStore, ParticipantsStore], when(onTab("status")), () => {
+    $("st-machines").replaceChildren(...ParticipantsStore.getMachines().map((m) => {
       const li = document.createElement("li");
       li.className = "row-item static";
       const dot = document.createElement("span");
       dot.className = "dot " + (isOnline(m.id) ? "on" : "off");
       const label = document.createElement("span");
       label.className = "row-main";
-      const pr = presence.get(m.id);
+      const pr = ParticipantsStore.getPresence(m.id);
       const name = document.createElement("span");
       name.className = "row-name"; name.textContent = m.label;
       const sub = document.createElement("small");
@@ -294,7 +319,7 @@
       li.append(dot, label);
       return li;
     }));
-    $("st-participants").replaceChildren(...PARTICIPANTS.map((p) => {
+    $("st-participants").replaceChildren(...ParticipantsStore.getAll().map((p) => {
       const li = document.createElement("li");
       li.className = "row-item static";
       const dot = document.createElement("span");
@@ -309,12 +334,15 @@
       li.append(dot, label);
       return li;
     }));
-    $("st-jobs").replaceChildren(...sortedJobs().slice(0, 8).map((j) => buildJobEl(j, true)));
-  }
+  });
+
+  pane([SessionStore, ViewStore, JobsStore], when(onTab("status")), () => {
+    $("st-jobs").replaceChildren(...JobsStore.getSorted().slice(0, 8).map((j) => buildJobEl(j, true)));
+  });
 
   // ---------- rendering: DMs ----------
-  function renderDmList() {
-    $("dm-list").replaceChildren(...PARTICIPANTS.map((p) => {
+  pane([SessionStore, ViewStore, MessagesStore, JobsStore, ParticipantsStore], when(inDmList), () => {
+    $("dm-list").replaceChildren(...ParticipantsStore.getAll().map((p) => {
       const rows = dmRows(p);
       const last = rows[rows.length - 1];
       const li = document.createElement("li");
@@ -336,26 +364,30 @@
         t.className = "row-time"; t.textContent = fmtTime(last.created_at);
         btn.append(t);
       }
-      btn.addEventListener("click", () => { dmLane = dmKey(p); renderAll(); });
+      btn.addEventListener("click", () => Actions.openDm(dmKey(p)));
       li.append(btn);
       return li;
     }));
-  }
+  });
 
-  function renderDmThread() {
-    const p = PARTICIPANTS.find((x) => dmKey(x) === dmLane);
+  pane([SessionStore, ViewStore, ParticipantsStore], when(inDmThread, () => ViewStore.getDmLane()), () => {
+    const p = dmParticipant(ViewStore.getDmLane());
     if (!p) return;
     $("dm-title").textContent = p.name;
     $("dm-title").style.color = colorFor(p.name);
     $("dm-presence").textContent = p.lane === null ? "simulated only" : isOnline(p.machine) ? "online" : "offline";
-    fillThread($("dm-messages"), dmRows(p));
-  }
+  });
+
+  pane([SessionStore, ViewStore, MessagesStore, JobsStore], when(inDmThread, () => ViewStore.getDmLane()), () => {
+    const p = dmParticipant(ViewStore.getDmLane());
+    if (p) fillThread($("dm-messages"), dmRows(p));
+  });
 
   // ---------- rendering: channels ----------
-  function renderChannelList() {
-    const all = sortedMessages();
+  pane([SessionStore, ViewStore, MessagesStore, JobsStore], when(inChannel(null)), () => {
+    const all = MessagesStore.getSorted();
     const last = all[all.length - 1];
-    const active = sortedJobs().filter((j) => j.status === "pending" || j.status === "running").length;
+    const active = JobsStore.getActiveCount();
     const defs = [
       { id: "general", name: "#general", desc: "Everyone · the shared room", last: last ? snippet(last.content, 60) : "", time: last && fmtTime(last.created_at) },
       { id: "dispatch", name: "#dispatch", desc: "Live Dispatch jobs", last: active ? active + " job(s) in flight" : "No jobs in flight", time: "" },
@@ -378,178 +410,74 @@
         t.className = "row-time"; t.textContent = d.time;
         btn.append(t);
       }
-      btn.addEventListener("click", () => { activeChannel = d.id; renderAll(); });
+      btn.addEventListener("click", () => Actions.selectChannel(d.id));
       li.append(btn);
       return li;
     }));
-  }
+  });
 
-  function renderDispatch() {
-    const dispatches = sortedJobs().filter((j) => j.kind === "dispatch");
+  pane([SessionStore, ViewStore, MessagesStore], when(inChannel("general")), () => {
+    fillThread($("ch-messages"), MessagesStore.getSorted());
+  });
+
+  pane([SessionStore, ViewStore, JobsStore], when(inChannel("dispatch")), () => {
+    const dispatches = JobsStore.getSorted().filter((j) => j.kind === "dispatch");
     $("jobs-list").replaceChildren(...dispatches.map((j) => buildJobEl(j, false)));
-  }
+  });
 
   // ---------- view switching ----------
-  function placeComposer() {
-    const composer = $("composer");
-    const status = $("status");
-    let slot = null;
-    if (tab === "dms" && dmLane !== undefined) slot = $("dm-thread").querySelector(".composer-slot");
-    if (tab === "channels" && activeChannel === "general") slot = $("general-wrap").querySelector(".composer-slot");
-    if (slot) {
-      slot.append(composer, status);
-      composer.hidden = false; status.hidden = false;
-    } else {
-      $("app").append(composer, status);
-      composer.hidden = true; status.hidden = true;
-    }
-    // DM mode: fixed recipient, no target picker. Channel mode: picker visible.
-    const inDm = tab === "dms" && dmLane !== undefined;
-    $("c-target").hidden = inDm;
-    const to = $("c-to");
-    to.hidden = !inDm;
-    if (inDm) {
-      const p = PARTICIPANTS.find((x) => dmKey(x) === dmLane);
-      to.textContent = "To · " + (p ? p.name : "");
-    }
-  }
-
-  function renderAll() {
-    if ($("app").hidden) return;
-    document.querySelectorAll(".tab").forEach((b) => {
-      if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
-      else b.removeAttribute("aria-current");
-    });
-    $("view-status").hidden = tab !== "status";
-    $("view-dms").hidden = tab !== "dms";
-    $("view-channels").hidden = tab !== "channels";
-
-    const active = sortedJobs().filter((j) => j.status === "pending" || j.status === "running").length;
-    const badge = $("jobs-badge");
-    badge.hidden = active === 0;
-    badge.textContent = active ? String(active) : "";
-
-    if (tab === "status") renderStatus();
-    if (tab === "dms") {
-      const inThread = dmLane !== undefined;
-      $("dm-list-wrap").hidden = inThread;
-      $("dm-thread").hidden = !inThread;
-      if (inThread) renderDmThread(); else renderDmList();
-    }
-    if (tab === "channels") {
-      const inThread = activeChannel !== null;
-      $("ch-list-wrap").hidden = inThread;
-      $("ch-thread").hidden = !inThread;
-      if (!inThread) renderChannelList();
-      else if (activeChannel === "general") {
-        $("ch-title").textContent = "#general";
-        $("general-wrap").hidden = false;
-        $("dispatch-wrap").hidden = true;
-        fillThread($("ch-messages"), sortedMessages());
-      } else {
-        $("ch-title").textContent = "#dispatch";
-        $("general-wrap").hidden = true;
-        $("dispatch-wrap").hidden = false;
-        renderDispatch();
-      }
-    }
-    placeComposer();
-  }
-
   document.querySelectorAll(".tab").forEach((b) => {
-    b.addEventListener("click", () => { tab = b.dataset.tab; renderAll(); });
+    b.addEventListener("click", () => Actions.selectTab(b.dataset.tab));
   });
-  $("dm-back").addEventListener("click", () => { dmLane = undefined; renderAll(); });
-  $("ch-back").addEventListener("click", () => { activeChannel = null; renderAll(); });
+  $("dm-back").addEventListener("click", () => Actions.openDmList());
+  $("ch-back").addEventListener("click", () => Actions.openChannelList());
+
+  // ---------- auth ----------
+  $("login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    Actions.signIn($("email").value.trim(), $("password").value);
+  });
+
+  $("sign-out").addEventListener("click", () => Actions.signOut());
 
   // ---------- sending ----------
   function fillSelects() {
-    const live = PARTICIPANTS.filter((p) => p.lane);
+    const all = ParticipantsStore.getAll();
+    const live = all.filter((p) => p.lane);
     $("c-target").replaceChildren(
       new Option("Room (goes to Muse)", "room"),
-      ...PARTICIPANTS.map((p) => new Option(p.lane ? p.name : p.name + " (simulated only)", p.lane || "meta")),
+      ...all.map((p) => new Option(p.lane ? p.name : p.name + " (simulated only)", p.lane || "meta")),
     );
     $("d-lane").replaceChildren(...live.map((p) => new Option(p.name, p.lane)));
   }
 
-  const byLane = (lane) => PARTICIPANTS.find((p) => p.lane === lane);
-
-  function machineHint(p) {
-    return p.machine === "idw-m1-mac" ? "M1 Mac" : "machine chosen by router";
-  }
-
-  async function queueJob({ kind, lane, prompt, classification, route_mode }) {
-    const p = byLane(lane);
-    const placeholderId = crypto.randomUUID();
-    const jobId = crypto.randomUUID();
-    const ins = await sb.from("messages").insert({
-      id: placeholderId, sender: "System", kind: "system", agent: p.name, job_id: jobId,
-      content: `Queued for the real ${p.name} @ ${machineHint(p)}…`,
-    });
-    if (ins.error) throw ins.error;
-    const job = await sb.from("jobs").insert({
-      id: jobId, kind, lane, agent: p.name, prompt,
-      classification: classification || "auto", route_mode: route_mode || "auto",
-      placeholder_message_id: placeholderId,
-    });
-    if (job.error) throw job.error;
-  }
-
-  $("composer").addEventListener("submit", async (e) => {
+  $("composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("c-text").value.trim();
     if (!text) return;
-    let target = (tab === "dms" && dmLane !== undefined) ? dmLane : $("c-target").value;
-    setStatus("");
-    try {
-      const um = await sb.from("messages").insert({ sender: "Isaac", kind: "user", content: text, agent: target });
-      if (um.error) throw um.error;
-      $("c-text").value = "";
-      if (target === "room") target = "muse";
-      await queueJob({ kind: "chat", lane: target, prompt: text });
-    } catch (err) {
-      setStatus("Send failed: " + (err.message || err));
-    }
+    const target = inDmThread() ? ViewStore.getDmLane() : $("c-target").value;
+    Actions.sendMessage(text, target, () => { $("c-text").value = ""; });
   });
 
-  $("dispatch-form").addEventListener("submit", async (e) => {
+  $("dispatch-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const prompt = $("d-prompt").value.trim();
     if (!prompt) return;
-    setStatus("");
-    try {
-      await queueJob({
-        kind: "dispatch", lane: $("d-lane").value, prompt,
-        classification: $("d-complexity").value, route_mode: $("d-route").value,
-      });
-      $("d-prompt").value = "";
-    } catch (err) {
-      setStatus("Dispatch failed: " + (err.message || err));
-    }
+    Actions.sendDispatch({
+      lane: $("d-lane").value, prompt,
+      classification: $("d-complexity").value, route_mode: $("d-route").value,
+    }, () => { $("d-prompt").value = ""; });
   });
 
   // ---------- clear room (two taps; jobs audit is kept) ----------
-  $("clear-room").addEventListener("click", async () => {
-    const btn = $("clear-room");
-    if (!clearArmed) {
-      clearArmed = true;
-      btn.textContent = "Tap again to confirm";
-      btn.classList.add("danger");
-      clearTimer = setTimeout(disarm, 4000);
-      return;
-    }
-    disarm();
-    const { error } = await sb.from("messages").delete().gte("created_at", "1970-01-01T00:00:00Z");
-    if (error) setStatus("Clear failed: " + error.message);
-    else { messages.clear(); renderAll(); }
+  $("clear-room").addEventListener("click", () => {
+    if (ViewStore.isClearArmed()) Actions.confirmClear();
+    else Actions.armClear();
   });
 
-  function disarm() {
-    clearArmed = false; clearTimeout(clearTimer);
-    const btn = $("clear-room");
-    btn.textContent = "Clear room"; btn.classList.remove("danger");
-  }
-
+  // ---------- startup ----------
   fillSelects();
-  setInterval(renderAll, 30000); // presence freshness decays without events
+  panes.forEach(paint); // initial full paint
+  Actions.watchAuth();
+  setInterval(() => Actions.agePresence(), 30000);
 })();

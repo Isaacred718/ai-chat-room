@@ -1,42 +1,28 @@
 // Ultra Dashboard Phase 6 frontend. No build step.
-// Reads: Supabase selects + realtime subscriptions + auth.
-// WRITE ALLOWLIST (Phases 2-6 — Isaac-click + confirm only, nothing
-// else):
-//   (a) jobs INSERT via insertJob() — the one shared code path for
-//       Retry / Re-run, Dispatch (global + follow-up), AND the
-//       Capability Finder approval job (Phase 5), dispatch shape.
-//   (b) jobs UPDATE of status to 'cancelled' in cancelJob() — one job id.
-// No other inserts/updates/deletes/upserts/RPC anywhere in this file,
-// and it writes nothing to Bot HQ or Muse Dash. localStorage keys:
-// 'ultra-followups-v1' (on-device follow-up links),
-// 'ultra-skill-proposals-v1' (Phase 5, on-device skill proposals), and
-// 'ultra-mode-v1' (Phase 6, on-device mode choice -- view state only).
-// fetch(): NONE anywhere in this file. skills.sh's JSON search API
-// sends no Access-Control-Allow-Origin header (verified 2026-11-28,
-// GET + OPTIONS preflight), so a browser fetch from this origin is
-// blocked by CORS and the Capability Finder ships its fallback branch:
-// it links out to skills.sh search and takes pasted candidates.
+// This file is the VIEW layer of a hand-rolled Flux app. It renders from
+// the flux-ultra/ stores and calls flux-ultra/ action creators. It never
+// writes store state, and it holds no Supabase queries.
+// WRITE ALLOWLIST: the page's only two writes (jobs INSERT via
+// insertJob(), jobs UPDATE to 'cancelled' in cancelJob()) and its three
+// localStorage keys live in flux-ultra/actions.js. See the note there.
+// Both writes run on Isaac's click + confirm only.
+// No fetch calls anywhere. skills.sh's JSON search API sends no
+// Access-Control-Allow-Origin header (verified 2026-11-28, GET + OPTIONS
+// preflight), so a browser request from this origin is blocked by CORS
+// and the Capability Finder ships its fallback branch: it links out to
+// skills.sh search and takes pasted candidates.
 (() => {
   const cfg = window.CHAT_CONFIG || {};
   const $ = (id) => document.getElementById(id);
+  const {
+    AppDispatcher, Actions,
+    SessionStore, JobsStore, PresenceStore, ProposalsStore, FollowupsStore, ViewStore,
+  } = window.Flux;
 
-  // Same roster, machines, freshness window, and colors as the Chat Room (app.js).
-  const PARTICIPANTS = [
-    { lane: "muse", name: "Muse", role: "conductor", machine: "idw-2" },
-    { lane: "duet", name: "Claude Duet", role: "Claude Code on M1 Mac", machine: "idw-m1-mac" },
-    { lane: "codex", name: "Codex", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "opencode", name: "OpenCode", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "grok", name: "Grok", role: "idw-2 lane", machine: "idw-2" },
-    { lane: "hermes", name: "Hermes", role: "Mac-only lane", machine: "idw-m1-mac" },
-    { lane: "meta", name: "Meta AI", role: "Live via meta.ai on M1 Mac", machine: "idw-m1-mac" },
-  ];
-  const MACHINES = [
-    { id: "idw-2", label: "IDW-2" },
-    { id: "idw-m1-mac", label: "M1 Mac" },
-  ];
-  const PRESENCE_FRESH_MS = 3 * 60 * 1000;
-  const STUCK_MS = 15 * 60 * 1000;
+  const PARTICIPANTS = PresenceStore.getParticipants();
+  const MACHINES = PresenceStore.getMachines();
 
+  // Same colors as the Chat Room (app.js).
   const AGENT_COLORS = {
     "Isaac": "#8cf23a", "Muse": "#b388ff", "Claude Duet": "#ff9e64",
     "Codex": "#f778ba", "OpenCode": "#2dd4bf", "Grok": "#d7dae0",
@@ -56,15 +42,8 @@
     document.body.textContent = "Missing supabase-js or config.js";
     return;
   }
-  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  Actions.init(window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY));
 
-  const jobs = new Map();     // id -> row
-  const presence = new Map(); // machine -> row
-  const counts = { messages: null, jobs: null, presence: null };
-  let channel = null;
-  let lastUpdatedAt = null;
-  let countsTimer = null;
-  let railSelection = null; // { type: "lane", lane } | { type: "machine", id } — in-memory UI state only, never stored
   // Bot HQ lives on the Mac (server on localhost:8787 there). Its
   // Tailscale Serve endpoint was re-verified from idw-2 on 2026-11-28
   // (GET /api/health and GET / both HTTP 200), so the fleet rail links
@@ -72,22 +51,19 @@
   const BOTHQ_URL = "http://idw-m1-mac.tail2637a8.ts.net:8788";
   const BOTHQ_SERVE_OK = true;
 
-  function setStatus(text) { $("status").textContent = text || ""; }
+  function paintStatus() { $("status").textContent = ViewStore.getStatusText() || ""; }
 
   // ---------- live freshness + toast ----------
-  function touchUpdated() {
-    lastUpdatedAt = new Date();
-    renderLiveLabel();
-  }
-  function renderLiveLabel() {
+  function paintLiveLabel() {
     const el = $("last-updated");
     if (el) {
-      el.textContent = lastUpdatedAt
-        ? "updated " + lastUpdatedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      const at = SessionStore.getLastUpdatedAt();
+      el.textContent = at
+        ? "updated " + at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
         : "";
     }
     const dot = $("live-dot");
-    if (dot) dot.classList.toggle("on", !!channel);
+    if (dot) dot.classList.toggle("on", SessionStore.isLive());
   }
   let toastTimer = null;
   function showToast(text, isError) {
@@ -100,59 +76,16 @@
     toastTimer = setTimeout(() => { t.hidden = true; }, 6000); // UI only; never writes
   }
 
-  // ---------- follow-up links (on-device only) ----------
-  // The jobs table has no parent/link column (schema changes are out of
-  // scope), so a follow-up dispatched from this page records its link
-  // here, on this device only: new job id -> parent job id. The link
-  // lives on the device that dispatched it until a schema field exists.
-  const FOLLOWUPS_KEY = "ultra-followups-v1";
-  function loadFollowups() {
-    try { return JSON.parse(localStorage.getItem(FOLLOWUPS_KEY)) || {}; }
-    catch { return {}; }
-  }
-  function recordFollowup(childId, parentId) {
-    const m = loadFollowups();
-    m[childId] = parentId;
-    try { localStorage.setItem(FOLLOWUPS_KEY, JSON.stringify(m)); }
-    catch { /* storage unavailable: the link simply is not kept */ }
-  }
   // ---------- Skill proposals (Phase 5, on-device only) ----------
-  // Capability Finder proposals live on this device only, under
-  // 'ultra-skill-proposals-v1'. Dismissing a proposal is a local-only
-  // change (no server write). The one server effect a proposal can
-  // have is the Approve path further below, which queues exactly ONE
-  // job through insertJob() after Isaac's confirm click.
-  const PROPOSALS_KEY = "ultra-skill-proposals-v1";
+  // The one server effect a proposal can have is the Approve path further
+  // below, which queues exactly ONE job through insertJob() after Isaac's
+  // confirm click.
   const NOT_CHECKED = "Not checked — review required";
-  function loadProposals() {
-    try {
-      const v = JSON.parse(localStorage.getItem(PROPOSALS_KEY));
-      return Array.isArray(v) ? v : [];
-    } catch { return []; }
-  }
-  function saveProposals(list) {
-    try { localStorage.setItem(PROPOSALS_KEY, JSON.stringify(list)); }
-    catch { /* storage unavailable: proposals simply are not kept */ }
-  }
-  function addProposal(prop) {
-    const list = loadProposals();
-    list.unshift(prop);
-    saveProposals(list);
-  }
-  function dismissProposal(id) {
-    saveProposals(loadProposals().filter((x) => x.id !== id));
-    renderAll();
-  }
-  function setProposalState(id, state) {
-    const list = loadProposals();
-    const prop = list.find((x) => x.id === id);
-    if (prop) { prop.state = state; saveProposals(list); }
-  }
   function proposalMachine(prop) {
     // The failed job's machine when it is known, else idw-2.
-    const job = prop.jobId ? jobs.get(prop.jobId) : null;
+    const job = prop.jobId ? JobsStore.getById(prop.jobId) : null;
     if (!job) return "idw-2";
-    const m = displayMachine(job);
+    const m = JobsStore.getMachineFor(job);
     return (m === "idw-m1-mac" || m === "idw-2") ? m : "idw-2";
   }
 
@@ -166,135 +99,40 @@
   // is pure CSS: flex `order` under a mode class on #app (see the
   // Phase 6 section of ultra.css). Switching modes changes ONLY that
   // class, the toggle buttons' state, the dispatch emphasis class,
-  // and this one stored key -- no Supabase reads or writes, no
-  // re-subscribe, no re-render. The saved mode is applied at script
-  // start, before the first render, so the signed-in view opens in
-  // the saved order.
-  const MODE_KEY = "ultra-mode-v1";
-  let currentMode = "build";
-  function loadMode() {
-    try { return localStorage.getItem(MODE_KEY) === "ops" ? "ops" : "build"; }
-    catch { return "build"; }
-  }
-  function applyMode(mode, persist) {
-    currentMode = mode === "ops" ? "ops" : "build";
+  // and the one stored key -- no Supabase reads or writes, no
+  // re-subscribe, no section re-render. The saved mode is applied at
+  // script start, before the first render, so the signed-in view opens
+  // in the saved order.
+  function paintMode() {
+    const mode = ViewStore.getMode();
     const app = $("app");
-    app.classList.toggle("mode-ops", currentMode === "ops");
-    app.classList.toggle("mode-build", currentMode !== "ops");
+    app.classList.toggle("mode-ops", mode === "ops");
+    app.classList.toggle("mode-build", mode !== "ops");
     const bBtn = $("mode-build"), oBtn = $("mode-ops");
-    bBtn.classList.toggle("active", currentMode === "build");
-    bBtn.setAttribute("aria-pressed", String(currentMode === "build"));
-    oBtn.classList.toggle("active", currentMode === "ops");
-    oBtn.setAttribute("aria-pressed", String(currentMode === "ops"));
-    $("new-dispatch").classList.toggle("dispatch-primary", currentMode === "ops");
-    if (persist) {
-      try { localStorage.setItem(MODE_KEY, currentMode); }
-      catch { /* storage unavailable: the mode simply is not kept */ }
-    }
+    bBtn.classList.toggle("active", mode === "build");
+    bBtn.setAttribute("aria-pressed", String(mode === "build"));
+    oBtn.classList.toggle("active", mode === "ops");
+    oBtn.setAttribute("aria-pressed", String(mode === "ops"));
+    $("new-dispatch").classList.toggle("dispatch-primary", mode === "ops");
   }
-  $("mode-build").addEventListener("click", () => applyMode("build", true));
-  $("mode-ops").addEventListener("click", () => applyMode("ops", true));
-  applyMode(loadMode(), false);
-
-  function parentOf(id) { return loadFollowups()[id] || null; }
-  function childrenOf(id) {
-    const m = loadFollowups();
-    return Object.keys(m).filter((k) => m[k] === id);
-  }
+  $("mode-build").addEventListener("click", () => Actions.selectMode("build"));
+  $("mode-ops").addEventListener("click", () => Actions.selectMode("ops"));
 
   // ---------- auth gate (same approach as the Chat Room) ----------
-  function showApp(signedIn) {
+  function paintSignedIn() {
+    const signedIn = SessionStore.isSignedIn();
     $("login").hidden = signedIn;
     $("app").hidden = !signedIn;
   }
+  function paintLoginError() { $("login-error").textContent = SessionStore.getLoginError(); }
 
-  async function onSession(session) {
-    showApp(!!session);
-    if (!session) { closeRail(); teardown(); return; }
-    await loadAll();
-    subscribe();
-    renderAll();
-  }
-
-  $("login-form").addEventListener("submit", async (e) => {
+  $("login-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    $("login-error").textContent = "";
-    const { error } = await sb.auth.signInWithPassword({
-      email: $("email").value.trim(),
-      password: $("password").value,
-    });
-    if (error) $("login-error").textContent = error.message;
+    Actions.signIn($("email").value.trim(), $("password").value);
   });
 
-  $("sign-out").addEventListener("click", () => sb.auth.signOut());
-  $("refresh").addEventListener("click", async () => { await loadAll(); renderAll(); });
-
-  let lastUser = null;
-  sb.auth.onAuthStateChange((_event, session) => {
-    const uid = session ? session.user.id : null;
-    if (uid === lastUser) return; // ignore token refreshes
-    lastUser = uid;
-    onSession(session);
-  });
-
-  // ---------- data (reads only) ----------
-  async function loadAll() {
-    const [j, p, cm, cj, cp] = await Promise.all([
-      sb.from("jobs").select("*").order("created_at", { ascending: false }).limit(200),
-      sb.from("presence").select("*"),
-      sb.from("messages").select("*", { count: "exact", head: true }),
-      sb.from("jobs").select("*", { count: "exact", head: true }),
-      sb.from("presence").select("*", { count: "exact", head: true }),
-    ]);
-    if (j.error) setStatus("Load jobs failed: " + j.error.message);
-    if (p.error) setStatus("Load presence failed: " + p.error.message);
-    jobs.clear(); presence.clear();
-    (j.data || []).forEach((r) => jobs.set(r.id, r));
-    (p.data || []).forEach((r) => presence.set(r.machine, r));
-    counts.messages = cm.error ? null : cm.count;
-    counts.jobs = cj.error ? null : cj.count;
-    counts.presence = cp.error ? null : cp.count;
-    touchUpdated();
-  }
-
-  async function refreshCounts() {
-    const [cm, cj, cp] = await Promise.all([
-      sb.from("messages").select("*", { count: "exact", head: true }),
-      sb.from("jobs").select("*", { count: "exact", head: true }),
-      sb.from("presence").select("*", { count: "exact", head: true }),
-    ]);
-    counts.messages = cm.error ? null : cm.count;
-    counts.jobs = cj.error ? null : cj.count;
-    counts.presence = cp.error ? null : cp.count;
-  }
-
-  function subscribe() {
-    teardown();
-    channel = sb.channel("ultra")
-      .on("postgres_changes", { event: "*", schema: "public", table: "jobs" }, (payload) => {
-        if (payload.eventType === "DELETE") jobs.delete(payload.old.id);
-        else jobs.set(payload.new.id, payload.new);
-        touchUpdated();
-        renderAll();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "presence" }, (payload) => {
-        if (payload.eventType === "DELETE") presence.delete(payload.old.machine);
-        else presence.set(payload.new.machine, payload.new);
-        touchUpdated();
-        renderAll();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => {
-        // Messages feed only the adapter counts; refresh them (debounced, reads only).
-        touchUpdated();
-        if (countsTimer) clearTimeout(countsTimer);
-        countsTimer = setTimeout(async () => { await refreshCounts(); renderAdapters(); }, 800);
-      })
-      .subscribe();
-  }
-
-  function teardown() {
-    if (channel) { sb.removeChannel(channel); channel = null; }
-  }
+  $("sign-out").addEventListener("click", () => Actions.signOut());
+  $("refresh").addEventListener("click", () => Actions.refresh());
 
   // ---------- helpers ----------
   function fmtTime(iso) {
@@ -303,13 +141,6 @@
   function fmtDateTime(iso) {
     return iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   }
-  function sortedJobs() {
-    return [...jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  }
-  function isOnline(machine) {
-    const p = presence.get(machine);
-    return !!p && p.online && p.checked_at && Date.now() - new Date(p.checked_at).getTime() < PRESENCE_FRESH_MS;
-  }
   function snippet(text, n) {
     const t = (text || "").replace(/\s+/g, " ").trim();
     return t.length > n ? t.slice(0, n - 1) + "…" : t;
@@ -317,21 +148,10 @@
   function agentName(job) { return job.agent || job.lane || "System"; }
 
   // ---------- Needs Isaac (read-only roll-up from jobs) ----------
-  function needsItems() {
-    const now = Date.now();
-    const items = [];
-    for (const job of sortedJobs()) {
-      if (job.status === "failed") {
-        items.push({ job, kind: "failed", text: job.error || "Failed with no error text recorded." });
-      } else if (job.status === "running") {
-        const since = job.claimed_at || job.created_at;
-        if (since && now - new Date(since).getTime() > STUCK_MS) {
-          const mins = Math.floor((now - new Date(since).getTime()) / 60000);
-          items.push({ job, kind: "stuck", text: "Running for " + mins + " min (claimed " + fmtDateTime(since) + ")." });
-        }
-      }
-    }
-    return items;
+  function needsText(it) {
+    return it.kind === "failed"
+      ? it.job.error || "Failed with no error text recorded."
+      : "Running for " + it.mins + " min (claimed " + fmtDateTime(it.since) + ").";
   }
 
   function buildJobCard(job, onOpen) {
@@ -371,8 +191,8 @@
     return el;
   }
 
-  function renderNeeds() {
-    const items = needsItems();
+  function paintNeeds() {
+    const items = JobsStore.getNeeds();
     $("needs-count").textContent = String(items.length);
     $("needs-count").classList.toggle("has-items", items.length > 0);
     $("needs-clear").hidden = items.length > 0;
@@ -380,7 +200,7 @@
       const card = buildJobCard(it.job, openDetail);
       const b = document.createElement("div");
       b.className = "msg-body " + (it.kind === "failed" ? "err-text" : "dim");
-      b.textContent = it.kind === "failed" ? snippet(it.text, 300) : it.text;
+      b.textContent = it.kind === "failed" ? snippet(needsText(it), 300) : needsText(it);
       card.append(b);
       card.append(buildNeedsActions(it));
       const tag = document.createElement("span");
@@ -391,58 +211,10 @@
     }));
   }
 
-  // ---------- Writes: insertJob() + cancelJob() (Phases 2-3) ----------
-  // The ONLY Supabase writes in this file live in insertJob() and
-  // cancelJob() below. They run exclusively from the confirm dialog's
-  // confirm button, reachable only from Isaac's click on a Needs Isaac
-  // action button or on the dispatch form's submit button.
-  function displayMachine(job) {
-    if (job.target_machine) return job.target_machine;
-    if (job.route_mode === "mac") return "idw-m1-mac";
-    if (job.route_mode === "idw-2") return "idw-2";
-    const p = PARTICIPANTS.find((x) => x.lane === job.lane);
-    return p ? p.machine : "router decides";
-  }
-
-  function routeModeFor(job) {
-    // The bridge sets target_machine itself after routing, so a job's
-    // machine is carried via route_mode: an explicit target wins,
-    // otherwise the job's own route_mode is kept.
-    return job.target_machine === "idw-m1-mac" ? "mac"
-      : job.target_machine === "idw-2" ? "idw-2"
-      : (job.route_mode || "auto");
-  }
-
-  // The single shared jobs INSERT for Retry / Re-run AND Dispatch.
-  // Field shape matches app.js queueJob()'s jobs insert. One deliberate
-  // difference, forced by the jobs-only allowlist: placeholder_message_id
-  // is omitted — the bridge treats a missing placeholder as "insert a
-  // fresh result message" (listener.mjs writeMessage fall-through).
-  async function insertJob(row) {
-    const { error } = await sb.from("jobs").insert(row);
-    if (error) throw error;
-    return row.id;
-  }
-
-  async function retryJob(job) {
-    const p = PARTICIPANTS.find((x) => x.lane === job.lane);
-    const row = {
-      id: crypto.randomUUID(),
-      kind: job.kind || "dispatch",
-      lane: job.lane,
-      agent: job.agent || (p ? p.name : job.lane),
-      prompt: job.prompt,
-      classification: job.classification || "auto",
-      route_mode: routeModeFor(job),
-    };
-    await insertJob(row);
-  }
-
-  async function cancelJob(job) {
-    const { error } = await sb.from("jobs").update({ status: "cancelled" }).eq("id", job.id);
-    if (error) throw error;
-  }
-
+  // ---------- Confirm dialog: the only route to a write ----------
+  // In this file, Actions.retryJob / dispatchJob / cancelOneJob appear
+  // only inside a `run` function. The confirm dialog's confirm button is
+  // the one caller of `run`.
   let pendingConfirm = null; // { run, doneText } — set only by an action-button click
   function openConfirm(opts) {
     pendingConfirm = opts;
@@ -463,13 +235,13 @@
   }
 
   function confirmRetry(job, isStuck) {
-    const who = agentName(job) + " @ " + displayMachine(job);
+    const who = agentName(job) + " @ " + JobsStore.getMachineFor(job);
     openConfirm({
       title: isStuck ? "Re-run stuck job" : "Retry failed job",
       body: "Queue a new job with the same prompt and lane?\n" + who +
         "\n\nPrompt: " + snippet(job.prompt, 240),
       confirmLabel: isStuck ? "Re-run" : "Retry",
-      run: () => retryJob(job),
+      run: () => Actions.retryJob(job),
       doneText: "Retry queued for " + who,
     });
   }
@@ -481,8 +253,8 @@
         : "Dismiss this failed job? It will be marked cancelled and leave Needs Isaac. Nothing else about the job changes.",
       confirmLabel: isStuck ? "Mark cancelled" : "Dismiss",
       danger: true,
-      run: () => cancelJob(job),
-      doneText: (isStuck ? "Marked cancelled: " : "Dismissed: ") + agentName(job) + " @ " + displayMachine(job),
+      run: () => Actions.cancelOneJob(job),
+      doneText: (isStuck ? "Marked cancelled: " : "Dismissed: ") + agentName(job) + " @ " + JobsStore.getMachineFor(job),
     });
   }
 
@@ -514,17 +286,10 @@
   }
 
   // ---------- Board ----------
-  const COLUMNS = [
-    { key: "queued", label: "Queued", statuses: ["pending"] },
-    { key: "running", label: "Running", statuses: ["running"] },
-    { key: "done", label: "Done", statuses: ["done"] },
-    { key: "failed", label: "Failed", statuses: ["failed", "cancelled"] },
-  ];
-
-  function renderBoard() {
-    const all = sortedJobs();
-    $("board-total").textContent = all.length ? all.length + " job(s) shown" : "";
-    $("board-columns").replaceChildren(...COLUMNS.map((col) => {
+  function paintBoard() {
+    const total = JobsStore.getSorted().length;
+    $("board-total").textContent = total ? total + " job(s) shown" : "";
+    $("board-columns").replaceChildren(...JobsStore.getBoardColumns().map((col) => {
       const wrap = document.createElement("div");
       wrap.className = "board-col";
       const head = document.createElement("div");
@@ -532,7 +297,7 @@
       const title = document.createElement("span");
       title.className = "board-col-title";
       title.textContent = col.label;
-      const rows = all.filter((j) => col.statuses.includes(j.status));
+      const rows = col.rows;
       const count = document.createElement("span");
       count.className = "board-col-count";
       count.textContent = String(rows.length);
@@ -554,33 +319,34 @@
   }
 
   // ---------- Fleet ----------
-  function renderFleet() {
+  function paintFleet() {
+    if ($("app").hidden) return;
     $("fleet-machines").replaceChildren(...MACHINES.map((m) => {
       const li = document.createElement("li");
       li.className = "row-item";
       const dot = document.createElement("span");
-      dot.className = "dot " + (isOnline(m.id) ? "on" : "off");
+      dot.className = "dot " + (PresenceStore.isOnline(m.id) ? "on" : "off");
       const label = document.createElement("span");
       label.className = "row-main";
-      const pr = presence.get(m.id);
+      const pr = PresenceStore.get(m.id);
       const name = document.createElement("span");
       name.className = "row-name"; name.textContent = m.label;
       const sub = document.createElement("small");
       sub.textContent = pr && pr.checked_at
-        ? (isOnline(m.id) ? "online" : "offline") + " · heartbeat " + fmtDateTime(pr.checked_at) + (pr.detail ? " · " + pr.detail : "")
+        ? (PresenceStore.isOnline(m.id) ? "online" : "offline") + " · heartbeat " + fmtDateTime(pr.checked_at) + (pr.detail ? " · " + pr.detail : "")
         : "no heartbeat data yet";
       label.append(name, sub);
       activatable(li, { type: "machine", id: m.id });
       li.append(dot, label);
       return li;
     }));
-    const all = sortedJobs();
+    const all = JobsStore.getSorted();
     $("fleet-lanes").replaceChildren(...PARTICIPANTS.map((p) => {
       const li = document.createElement("li");
       li.className = "row-item";
       li.style.setProperty("--agent", colorFor(p.name));
       const dot = document.createElement("span");
-      dot.className = "dot " + (isOnline(p.machine) ? "on" : "off");
+      dot.className = "dot " + (PresenceStore.isOnline(p.machine) ? "on" : "off");
       const label = document.createElement("span");
       label.className = "row-main";
       const name = document.createElement("span");
@@ -605,7 +371,7 @@
   // in-memory UI state only; it is never written to localStorage.
   function activatable(li, sel) {
     li.classList.add("clickable");
-    const selNow = railSelection;
+    const selNow = ViewStore.getRailSelection();
     const isSel = !!selNow && selNow.type === sel.type &&
       (sel.type === "lane" ? selNow.lane === sel.lane : selNow.id === sel.id);
     li.classList.toggle("selected", isSel);
@@ -616,21 +382,15 @@
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRail(sel); }
     });
   }
-  function openRail(sel) { railSelection = sel; renderRail(); renderFleet(); }
-  function closeRail() {
-    railSelection = null;
-    const r = $("rail");
-    if (r) r.hidden = true;
-  }
+  function openRail(sel) { Actions.selectRail(sel); }
+  function closeRail() { Actions.selectRail(null); }
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if (document.querySelector("dialog[open]")) return; // dialogs handle their own Esc
-    if (railSelection) { closeRail(); renderFleet(); }
+    if (ViewStore.getRailSelection()) closeRail();
   });
-  $("rail-close").addEventListener("click", () => { closeRail(); renderFleet(); });
+  $("rail-close").addEventListener("click", closeRail);
 
-  function jobsForLane(lane) { return sortedJobs().filter((j) => j.lane === lane); }
-  function jobsForMachine(id) { return sortedJobs().filter((j) => displayMachine(j) === id); }
   function statusCounts(list) {
     const m = new Map();
     list.forEach((j) => m.set(j.status, (m.get(j.status) || 0) + 1));
@@ -641,12 +401,12 @@
     const wrap = document.createElement("div");
     wrap.className = "rail-presence";
     const dot = document.createElement("span");
-    dot.className = "dot " + (isOnline(machineId) ? "on" : "off");
+    dot.className = "dot " + (PresenceStore.isOnline(machineId) ? "on" : "off");
     const txt = document.createElement("div");
-    const pr = presence.get(machineId);
+    const pr = PresenceStore.get(machineId);
     const line = document.createElement("div");
     line.textContent = pr && pr.checked_at
-      ? (isOnline(machineId) ? "Online" : "Offline") + " · heartbeat " + fmtDateTime(pr.checked_at)
+      ? (PresenceStore.isOnline(machineId) ? "Online" : "Offline") + " · heartbeat " + fmtDateTime(pr.checked_at)
       : "No heartbeat data yet";
     txt.append(line);
     if (pr && pr.detail) {
@@ -732,9 +492,10 @@
     return wrap;
   }
 
-  function renderRail() {
+  function paintRail() {
     const rail = $("rail");
     if (!rail) return;
+    const railSelection = ViewStore.getRailSelection();
     if (!railSelection || $("app").hidden) { rail.hidden = true; return; }
     const identity = $("rail-identity");
     const body = $("rail-body");
@@ -754,7 +515,7 @@
       sub.textContent = p.role + " · @ " + mLabel;
       tw.append(nm, sub);
       identity.append(tw);
-      const list = jobsForLane(p.lane);
+      const list = JobsStore.getByLane(p.lane);
       body.append(railPresenceBlock(p.machine));
       body.append(railCountsBlock(list));
       body.append(railRecentBlock(list));
@@ -783,7 +544,7 @@
       sub.className = "rail-sub"; sub.textContent = m.id;
       tw.append(nm, sub);
       identity.append(tw);
-      const list = jobsForMachine(m.id);
+      const list = JobsStore.getByMachine(m.id);
       body.append(railPresenceBlock(m.id));
       const lanesWrap = document.createElement("div");
       const h = document.createElement("h3");
@@ -797,7 +558,7 @@
         b.className = "row-item clickable rail-lane-btn";
         b.style.setProperty("--agent", colorFor(x.name));
         const dot = document.createElement("span");
-        dot.className = "dot " + (isOnline(x.machine) ? "on" : "off");
+        dot.className = "dot " + (PresenceStore.isOnline(x.machine) ? "on" : "off");
         const lab = document.createElement("span");
         lab.className = "row-main";
         const nm2 = document.createElement("span");
@@ -819,7 +580,9 @@
   }
 
   // ---------- Adapters ----------
-  function renderAdapters() {
+  function paintAdapters() {
+    const counts = SessionStore.getCounts();
+    if ($("app").hidden || !counts) return; // keep "Reading…" until the first read returns
     const badge = $("adapter-room-badge");
     if (counts.jobs === null && counts.messages === null) {
       badge.textContent = "Read failed";
@@ -834,28 +597,30 @@
       if (counts.presence !== null) parts.push(counts.presence + " presence rows");
       $("adapter-room").textContent = "Live — read from Supabase for this account: " + parts.join(" · ") + ".";
     }
-    const mac = presence.get("idw-m1-mac");
+    const mac = PresenceStore.get("idw-m1-mac");
     $("adapter-bothq").textContent = mac
-      ? "Only signal available here: the Mac presence heartbeat — " + (isOnline("idw-m1-mac") ? "online" : "offline") + (mac.checked_at ? ", last heartbeat " + fmtDateTime(mac.checked_at) : "") + "."
+      ? "Only signal available here: the Mac presence heartbeat — " + (PresenceStore.isOnline("idw-m1-mac") ? "online" : "offline") + (mac.checked_at ? ", last heartbeat " + fmtDateTime(mac.checked_at) : "") + "."
       : "Only signal available here: the Mac presence heartbeat — no heartbeat row was read.";
   }
 
   // ---------- Detail ----------
   let detailJob = null;
-  function renderDetailLinks(job) {
+  function paintDetailLinks() {
+    const job = detailJob; // the job that the dialog shows
+    if (!job) return;
     const lines = [];
-    const pid = parentOf(job.id);
+    const pid = FollowupsStore.getParentOf(job.id);
     if (pid) {
-      const pj = jobs.get(pid);
+      const pj = JobsStore.getById(pid);
       lines.push("Follow-up to: " + (pj
         ? agentName(pj) + " · " + snippet(pj.prompt, 120)
         : "a job that is not in the current board load"));
     }
-    const kids = childrenOf(job.id);
+    const kids = FollowupsStore.getChildrenOf(job.id);
     if (kids.length) {
       lines.push("Follow-ups: " + kids.length);
       kids.forEach((cid) => {
-        const cj = jobs.get(cid);
+        const cj = JobsStore.getById(cid);
         lines.push("· " + (cj
           ? agentName(cj) + " · " + snippet(cj.prompt, 120)
           : "a job that is not in the current board load"));
@@ -887,7 +652,8 @@
     $("d-result").textContent = job.result || "(no result yet)";
     $("d-error").textContent = job.error || "(no error)";
     $("d-finder-btn").hidden = job.status !== "failed";
-    renderDetailLinks(job);
+    Actions.loadFollowups(); // pick up links that another tab stored
+    paintDetailLinks(); // paint now, also when the load changed nothing
     const d = $("detail");
     if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
   }
@@ -897,7 +663,7 @@
   });
   $("d-followup-btn").addEventListener("click", () => {
     if (!detailJob) return;
-    openDispatch({ lane: detailJob.lane, route: routeModeFor(detailJob), parent: detailJob });
+    openDispatch({ lane: detailJob.lane, route: Actions.routeModeFor(detailJob), parent: detailJob });
   });
 
   $("c-cancel").addEventListener("click", () => closeConfirm());
@@ -913,8 +679,7 @@
       const doneText = action.doneText;
       closeConfirm();
       showToast(doneText);
-      await loadAll();
-      renderAll();
+      await Actions.refresh();
     } catch (err) {
       // Show the real error in place; never swallow it silently.
       $("c-error").textContent = "Action failed: " + (err && err.message ? err.message : String(err));
@@ -940,7 +705,8 @@
       ...PARTICIPANTS.filter((p) => p.lane).map((p) => new Option(p.name, p.lane)),
     );
   }
-  function renderAgentChip() {
+  // Reads the fixed roster and the lane select. No store change affects it.
+  function paintAgentChip() {
     const p = PARTICIPANTS.find((x) => x.lane === $("x-lane").value);
     const chip = $("x-agent-chip");
     chip.replaceChildren();
@@ -968,7 +734,7 @@
       note.hidden = true;
       note.textContent = "";
     }
-    renderAgentChip();
+    paintAgentChip();
     const d = $("dispatch");
     if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
   }
@@ -979,7 +745,7 @@
 
   fillDispatchLanes();
   $("new-dispatch").addEventListener("click", () => openDispatch(null));
-  $("x-lane").addEventListener("change", renderAgentChip);
+  $("x-lane").addEventListener("change", paintAgentChip);
   $("x-cancel").addEventListener("click", () => { dispatchParent = null; closeDispatch(); });
   $("x-submit").addEventListener("click", () => {
     const prompt = $("x-prompt").value.trim();
@@ -1006,19 +772,16 @@
         (parent ? "\nFollow-up to: " + agentName(parent) + " · " + snippet(parent.prompt, 120) : "") +
         "\n\nPrompt: " + snippet(prompt, 240),
       confirmLabel: "Queue job",
-      run: async () => {
-        await insertJob(row);
-        if (parent) recordFollowup(row.id, parent.id);
-      },
+      run: () => Actions.dispatchJob(row, { parentId: parent ? parent.id : null }),
       doneText: "Job queued for " + p.name + " @ " + routeLabel(row.route_mode),
     });
   });
 
   // ---------- Skill proposals in Needs Isaac (Phase 5) ----------
-  function renderProposals() {
+  function paintProposals() {
     const wrap = $("needs-proposals-wrap");
-    if (!wrap) return;
-    const list = loadProposals();
+    if (!wrap || $("app").hidden) return;
+    const list = ProposalsStore.getAll();
     wrap.hidden = list.length === 0;
     $("needs-proposals").replaceChildren(...list.map((prop) => {
       const card = document.createElement("article");
@@ -1080,7 +843,7 @@
       dis.type = "button";
       dis.className = "action-btn danger";
       dis.textContent = "Dismiss";
-      dis.addEventListener("click", (e) => { e.stopPropagation(); dismissProposal(prop.id); });
+      dis.addEventListener("click", (e) => { e.stopPropagation(); Actions.dismissProposal(prop.id); });
       row.append(dis);
       card.append(row);
       return card;
@@ -1099,18 +862,15 @@
         "\nTarget machine: " + machine +
         "\n\nThe job tells the lane to inspect the skill first and stop if anything looks unsafe.",
       confirmLabel: "Queue install job",
-      run: async () => {
-        await insertJob({
-          id: crypto.randomUUID(),
-          kind: "dispatch",
-          lane: "muse",
-          agent: "Muse",
-          prompt,
-          classification: "auto",
-          route_mode: machine === "idw-m1-mac" ? "mac" : "idw-2",
-        });
-        setProposalState(prop.id, "install-queued");
-      },
+      run: () => Actions.dispatchJob({
+        id: crypto.randomUUID(),
+        kind: "dispatch",
+        lane: "muse",
+        agent: "Muse",
+        prompt,
+        classification: "auto",
+        route_mode: machine === "idw-m1-mac" ? "mac" : "idw-2",
+      }, { proposalId: prop.id }),
       doneText: "Install job queued for " + prop.name + " @ " + machine,
     });
   }
@@ -1205,7 +965,7 @@
     btn.className = "action-btn";
     btn.textContent = "Propose";
     btn.addEventListener("click", () => {
-      addProposal({
+      Actions.addProposal({
         id: crypto.randomUUID(),
         name: cand.name,
         sourceId: cand.sourceId,
@@ -1221,7 +981,6 @@
       btn.disabled = true;
       btn.textContent = "Proposed";
       showToast("Proposed: " + cand.name);
-      renderAll();
     });
     row.append(btn);
     card.append(row);
@@ -1248,16 +1007,52 @@
     openFinder(job);
   });
 
-  function renderAll() {
-    if ($("app").hidden) return;
-    renderLiveLabel();
-    renderNeeds();
-    renderProposals();
-    renderBoard();
-    renderFleet();
-    renderRail();
-    renderAdapters();
+  // ---------- subscriptions ----------
+  // A store change marks the sections that read it. Each marked section
+  // paints once, after every store has handled the action.
+  const dirty = new Set();
+  function watch(store, ...paints) {
+    store.addListener(() => paints.forEach((paint) => dirty.add(paint)));
   }
+  // For one value of a store: mark the sections only when that value changes.
+  function watchValue(store, select, ...paints) {
+    let previous = select();
+    store.addListener(() => {
+      const next = select();
+      if (next === previous) return;
+      previous = next;
+      paints.forEach((paint) => dirty.add(paint));
+    });
+  }
+  AppDispatcher.onDispatchEnd(() => {
+    const paints = [...dirty];
+    dirty.clear();
+    paints.forEach((paint) => paint());
+  });
 
-  setInterval(renderAll, 30000); // stuck-job ages and presence freshness decay without events
+  // Needs and Board paint only while the app is on screen.
+  const whenShown = (paint) => () => { if (!$("app").hidden) paint(); };
+
+  // The sign-in gate comes first: the other sections check it.
+  watchValue(SessionStore, SessionStore.isSignedIn, paintSignedIn);
+  watchValue(SessionStore, SessionStore.getLoginError, paintLoginError);
+  watchValue(SessionStore, SessionStore.getLastUpdatedAt, paintLiveLabel);
+  watchValue(SessionStore, SessionStore.isLive, paintLiveLabel);
+  watch(JobsStore, whenShown(paintNeeds), whenShown(paintBoard), paintFleet, paintRail, paintDetailLinks);
+  watch(PresenceStore, paintFleet, paintRail, paintAdapters);
+  watchValue(SessionStore, SessionStore.getCounts, paintAdapters);
+  watch(ProposalsStore, paintProposals);
+  watch(FollowupsStore, paintDetailLinks);
+  // ViewStore holds three separate values. A mode switch repaints no section.
+  watchValue(ViewStore, ViewStore.getRailSelection, paintFleet, paintRail);
+  watchValue(ViewStore, ViewStore.getMode, paintMode);
+  watchValue(ViewStore, ViewStore.getStatusText, paintStatus);
+
+  // ---------- boot ----------
+  Actions.loadMode();
+  paintMode(); // the default "build" is not a change, but #app needs its class
+  Actions.loadDeviceData();
+  Actions.watchAuth();
+
+  setInterval(Actions.tick, 30000); // stuck-job ages and presence freshness decay without events
 })();

@@ -688,6 +688,23 @@
     }
   });
 
+  // ---------- textarea auto-grow ----------
+  // The dispatch prompt and the finder task fields grow with their
+  // content up to AUTOGROW_MAX px, then scroll internally, so typing
+  // a long prompt never pushes the dialog layout around. The field
+  // never shrinks below its CSS min-height (the 4-row box).
+  const AUTOGROW_MAX = 220;
+  function autoGrow(ta) {
+    if (!ta) return;
+    ta.style.height = "auto";
+    const full = ta.scrollHeight;
+    const minH = parseFloat(window.getComputedStyle(ta).minHeight) || 0;
+    ta.style.height = Math.max(minH, Math.min(full, AUTOGROW_MAX)) + "px";
+    ta.style.overflowY = full > AUTOGROW_MAX ? "auto" : "hidden";
+  }
+  $("x-prompt").addEventListener("input", () => autoGrow($("x-prompt")));
+  $("f-task").addEventListener("input", () => autoGrow($("f-task")));
+
   // ---------- Dispatch (Phase 3): global + follow-up ----------
   // This form mirrors the Chat Room's #dispatch form in app.js: the lane
   // select offers every live PARTICIPANTS lane; classification is the
@@ -724,6 +741,7 @@
     if (preset && preset.lane) $("x-lane").value = preset.lane;
     if (preset && preset.route) $("x-route").value = preset.route;
     $("x-prompt").value = ""; // always empty: never prefilled, not even for a follow-up
+    autoGrow($("x-prompt")); // reset the grown height for the fresh, empty prompt
     $("x-error").textContent = "";
     $("x-title").textContent = dispatchParent ? "Dispatch follow-up" : "New dispatch";
     const note = $("x-parent-note");
@@ -892,6 +910,7 @@
     finderJob = job;
     $("f-context").textContent = "For the failed job: " + agentName(job) + " · " + snippet(job.prompt, 160);
     $("f-task").value = job.prompt || "";
+    autoGrow($("f-task")); // size the field to the failed job's prompt
     $("f-paste").value = "";
     $("f-error").textContent = "";
     $("f-candidates").replaceChildren();
@@ -1024,10 +1043,45 @@
       paints.forEach((paint) => dirty.add(paint));
     });
   }
+  // ---------- scroll preservation ----------
+  // A paint rebuilds list content with replaceChildren, which resets
+  // or clamps the scroll position of the region that holds it. Isaac's
+  // place must survive realtime repaints: before each paint batch,
+  // snapshot every scrollable region; after the batch, a region that
+  // was at (or near) its bottom sticks to the bottom, and any other
+  // region returns to its exact position. If the rail's selection
+  // changed in this batch, the rail is showing a different lane or
+  // machine and starts at its top instead. Mode, rail selection, and
+  // open dialogs are store/DOM state that paints already leave alone;
+  // this covers the one thing they could not: scroll position.
+  const SCROLL_REGIONS = [".scroll-view", "#rail", "#detail", "#confirm", "#dispatch", "#finder"];
+  function snapshotScrolls() {
+    return SCROLL_REGIONS.map((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      return {
+        el,
+        top: el.scrollTop,
+        atBottom: el.scrollHeight - el.scrollTop - el.clientHeight <= 100,
+      };
+    });
+  }
+  function restoreScrolls(snaps, railSelectionBefore) {
+    const railChanged = ViewStore.getRailSelection() !== railSelectionBefore;
+    snaps.forEach((s) => {
+      if (!s) return;
+      if (railChanged && s.el.id === "rail") return;
+      s.el.scrollTop = s.atBottom ? s.el.scrollHeight : s.top;
+    });
+  }
+
   AppDispatcher.onDispatchEnd(() => {
     const paints = [...dirty];
     dirty.clear();
+    const railSelectionBefore = ViewStore.getRailSelection();
+    const snaps = snapshotScrolls();
     paints.forEach((paint) => paint());
+    restoreScrolls(snaps, railSelectionBefore);
   });
 
   // Needs and Board paint only while the app is on screen.

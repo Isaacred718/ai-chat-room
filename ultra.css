@@ -478,3 +478,36 @@ a.cta.finder-search { text-decoration: none; display: inline-flex; align-items: 
   border-color: var(--lime-rim);
   box-shadow: 0 0 0 1px var(--lime-rim), 0 12px 26px -14px rgba(120, 220, 40, 0.45);
 }
+
+/* ---------- Stability: zoom lock, fixed window, wrapping fields ---------- */
+/* The page is a fixed window: the body never scrolls, and the shell
+   fills it exactly, so only .scroll-view, .rail, and .detail scroll.
+   Because the shell is sized to the body (height 100%) and not to a
+   viewport unit that tracks the on-screen keyboard, the header and
+   chrome stay put when the keyboard opens. The mode ordering above
+   is untouched: the sections still reorder inside .scroll-view. */
+html { height: 100%; -webkit-text-size-adjust: 100%; }
+body {
+  height: 100%; min-height: 0;
+  position: fixed; inset: 0; overflow: hidden;
+  overscroll-behavior: none; touch-action: manipulation;
+}
+.login { height: 100%; min-height: 0; }
+.app { height: 100%; min-height: 0; }
+.scroll-view { flex: 1 1 auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.rail, .detail { overscroll-behavior: contain; }
+.detail { max-height: 86vh; }
+
+/* iOS zooms into any field under 16px on focus; hold every field at
+   16px at every width so focus never changes the scale. The second
+   rule out-specifies the Phase 3/5 form rules that set font: inherit. */
+input, textarea, select { font-size: 16px; }
+.dispatch-form textarea, .dispatch-form select,
+.dispatch-form input[type="text"] { font-size: 16px; }
+
+/* Free-text fields wrap long words and URLs instead of scrolling
+   sideways. The dispatch and finder textareas auto-grow to this cap
+   and then scroll internally (see autoGrow in ultra.js). */
+.dispatch-form textarea {
+  white-space: pre-wrap; overflow-wrap: break-word; max-height: 220px;
+}

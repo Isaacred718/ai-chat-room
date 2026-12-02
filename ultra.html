@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#060b07">
   <title>Ultra Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -151,7 +151,7 @@
     <p id="x-parent-note" class="confirm-body" hidden></p>
     <div class="dispatch-form">
       <label class="x-label">Prompt
-        <textarea id="x-prompt" rows="4" placeholder="Dispatch prompt"></textarea>
+        <textarea id="x-prompt" rows="4" wrap="soft" placeholder="Dispatch prompt"></textarea>
       </label>
       <div class="dispatch-fields">
         <label>Lane
@@ -189,7 +189,7 @@
     <p id="f-context" class="confirm-body"></p>
     <div class="dispatch-form">
       <label class="x-label">Task
-        <textarea id="f-task" rows="4"></textarea>
+        <textarea id="f-task" rows="4" wrap="soft"></textarea>
       </label>
     </div>
     <p class="finder-note">Skills are third-party code. A proposal is not an install; approving one queues an install job that must inspect the skill first and stop if anything looks unsafe.</p>

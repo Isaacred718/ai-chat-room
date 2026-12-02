@@ -1,4 +1,5 @@
-// Semantic action types and action creators. All Supabase I/O and timers live here.
+// Semantic action types and action creators. All Supabase I/O, timers,
+// and localStorage access live here.
 ((root) => {
   const Flux = root.Flux;
   const dispatch = (action) => Flux.AppDispatcher.dispatch(action);
@@ -29,6 +30,9 @@
     THREAD_CLEARED: "thread-cleared",
     SEND_STARTED: "send-started",
     ERROR_REPORTED: "error-reported",
+    SUMMARIES_SET: "summaries-set",
+    BODY_EXPANDED: "body-expanded",
+    BODY_COLLAPSED: "body-collapsed",
   });
   const T = ActionTypes;
 
@@ -123,6 +127,26 @@
   const selectChannel = (channelId) => dispatch({ type: T.CHANNEL_SELECTED, channel: channelId });
   const openChannelList = () => dispatch({ type: T.CHANNEL_LIST_OPENED });
 
+  // ---------- message summaries (device-local view preference) ----------
+  // Long bodies render collapsed to a summary with a Show full toggle.
+  // The on/off choice is view state, kept on this device only:
+  // localStorage key 'room-summaries-v1', default On. No Supabase I/O.
+  const SUMMARIES_KEY = "room-summaries-v1";
+
+  function loadSummariesPref() {
+    let stored = null;
+    try { stored = localStorage.getItem(SUMMARIES_KEY); }
+    catch { /* storage unavailable: use the default */ }
+    dispatch({ type: T.SUMMARIES_SET, on: stored !== "off" });
+  }
+  function setSummaries(on) {
+    try { localStorage.setItem(SUMMARIES_KEY, on ? "on" : "off"); }
+    catch { /* storage unavailable: the choice simply is not kept */ }
+    dispatch({ type: T.SUMMARIES_SET, on: !!on });
+  }
+  const expandBody = (key) => dispatch({ type: T.BODY_EXPANDED, key });
+  const collapseBody = (key) => dispatch({ type: T.BODY_COLLAPSED, key });
+
   // ---------- sending ----------
   function machineHint(p) {
     return p.machine === "idw-m1-mac" ? "M1 Mac" : "machine chosen by router";
@@ -190,6 +214,7 @@
   Flux.Actions = Object.freeze({
     init, signIn, signOut, watchAuth, agePresence,
     selectTab, openDm, openDmList, selectChannel, openChannelList,
+    loadSummariesPref, setSummaries, expandBody, collapseBody,
     sendMessage, sendDispatch, armClear, confirmClear,
   });
 })(typeof window !== "undefined" ? window : globalThis);

@@ -66,7 +66,7 @@
 [hidden] { display: none !important; }
 html { scrollbar-color: var(--surface-3) transparent; scrollbar-width: thin; }
 body {
-  margin: 0; height: 100dvh; overflow: hidden;
+  margin: 0; height: 100vh; height: 100dvh; overflow: hidden; overscroll-behavior: none;
   background: var(--bg); color: var(--text);
   font-family: var(--font-body); font-weight: 500; font-size: 15px; line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
@@ -125,6 +125,13 @@ input::placeholder, textarea::placeholder { color: var(--text-3); opacity: 1; }
   transition: transform 160ms var(--ease-out), background 160ms;
 }
 .glass-btn:active { transform: scale(0.97); background-color: rgba(255, 255, 255, 0.12); }
+.summaries-btn { flex: none; min-height: 38px; padding: 0 14px; font-size: 0.88rem; }
+.summary-toggle {
+  margin-top: 8px; min-height: 32px; padding: 4px 14px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line-strong);
+  color: var(--lime-hi); font-size: 0.85rem; font-weight: 700;
+}
+.summary-toggle:active { background: var(--surface-3); }
 .glass-btn.danger, button.danger {
   color: var(--danger-text); border-color: rgba(255, 158, 147, 0.45);
   background: var(--glass-sheen), rgba(229, 83, 75, 0.16);
@@ -143,7 +150,7 @@ select {
 }
 
 /* ---------- Login ---------- */
-.login { display: flex; align-items: center; justify-content: center; height: 100dvh; padding: 18px; }
+.login { display: flex; align-items: center; justify-content: center; height: 100vh; height: 100dvh; padding: 18px; }
 .login form {
   display: flex; flex-direction: column; gap: 12px;
   width: min(100%, 360px); padding: 28px 24px 24px;
@@ -157,7 +164,8 @@ select {
 .app {
   display: flex; flex-direction: column; gap: 12px;
   width: min(100%, 880px); margin: 0 auto;
-  height: 100dvh; padding: 14px 14px calc(var(--tabbar-total) + 14px);
+  height: 100vh; height: 100dvh;
+  padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(var(--tabbar-total) + 14px) calc(14px + env(safe-area-inset-left));
 }
 .room-head {
   flex: none; display: flex; align-items: center; gap: 10px;
@@ -172,7 +180,7 @@ select {
 .room-head .head-note { margin-left: auto; color: var(--text-3); font-size: 0.88rem; font-weight: 600; }
 
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.scroll-view { overflow-y: auto; min-height: 0; padding: 2px; }
+.scroll-view { overflow-y: auto; min-height: 0; padding: 2px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .section-title { font-size: 1.35rem; margin: 14px 0 10px; color: var(--text); }
 .section-title:first-child { margin-top: 2px; }
 
@@ -238,7 +246,7 @@ button.row-item:active { background: var(--surface-2); }
 .thread-body.scroll-view { display: block; }
 
 /* Messages = solid content surfaces (Dadbod rule: glass on chrome only) */
-.messages { flex: 1; overflow-y: auto; padding: 4px 2px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.messages { flex: 1; overflow-y: auto; padding: 4px 2px; display: flex; flex-direction: column; gap: 10px; min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .msg, .job-card {
   background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--r-md); padding: 12px 16px;
@@ -311,7 +319,8 @@ button.row-item:active { background: var(--surface-2); }
 
 /* ---------- Small screens ---------- */
 @media (max-width: 700px) {
-  .app { padding: 10px 10px calc(var(--tabbar-total) + 10px); }
+  .app { padding: calc(10px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(var(--tabbar-total) + 10px) calc(10px + env(safe-area-inset-left)); }
+  input, textarea, select { font-size: 16px; }
   .room-head .head-note { display: none; }
   .composer { flex-wrap: wrap; }
   .composer select { max-width: none; flex: 1; }

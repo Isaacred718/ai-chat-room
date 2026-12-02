@@ -120,6 +120,9 @@
   let activeChannel = "general"; // null = channel list; 'general' | 'dispatch'
   let clearArmed = false;
   let statusText = "";
+  let summariesOn = true; // device preference; SUMMARIES_SET loads it at startup
+  const expandedBodies = new Set(); // "msg:<id>" / "job:<id>" keys shown in full
+  let bodyStamp = 0; // bumps on any summary/expansion change so panes repaint
   Flux.ViewStore = createStore((a) => {
     switch (a.type) {
       case T.TAB_SELECTED: tab = a.tab; return true;
@@ -131,6 +134,11 @@
       case T.CLEAR_DISARMED: clearArmed = false; return true;
       case T.SEND_STARTED: statusText = ""; return true;
       case T.ERROR_REPORTED: statusText = a.message; return true;
+      case T.SUMMARIES_SET: summariesOn = !!a.on; bodyStamp++; return true;
+      case T.BODY_EXPANDED: expandedBodies.add(a.key); bodyStamp++; return true;
+      case T.BODY_COLLAPSED: expandedBodies.delete(a.key); bodyStamp++; return true;
+      case T.THREAD_CLEARED:
+      case T.SESSION_CLEARED: expandedBodies.clear(); bodyStamp++; return true;
       default: return false;
     }
   }, {
@@ -139,5 +147,8 @@
     getActiveChannel: () => activeChannel,
     isClearArmed: () => clearArmed,
     getStatusText: () => statusText,
+    areSummariesOn: () => summariesOn,
+    isBodyExpanded: (key) => expandedBodies.has(key),
+    getBodyStamp: () => bodyStamp,
   });
 })(typeof window !== "undefined" ? window : globalThis);

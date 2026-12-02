@@ -89,6 +89,73 @@
     return t.length > n ? t.slice(0, n - 1) + "…" : t;
   }
 
+  // ---------- summarized bodies ----------
+  // A body longer than SUMMARY_LIMIT renders collapsed when the Summaries
+  // preference is on: the first paragraph trimmed to ~SUMMARY_CHARS chars,
+  // or the first 3 items when the first block is a list, with an ellipsis
+  // when content was cut. The summary string goes through renderRich, so
+  // summaries are built from text nodes only, like full bodies. Returns
+  // null when nothing would be cut (the full body is shown, no toggle).
+  const SUMMARY_LIMIT = 600;
+  const SUMMARY_CHARS = 240;
+  const BULLET_RE = /^\s*(?:[-•*]|\d+[.)])\s+/;
+
+  function summarizeBody(text) {
+    const lines = String(text || "").split("\n");
+    let start = 0;
+    while (start < lines.length && !lines[start].trim()) start++;
+    let end = start;
+    while (end < lines.length && lines[end].trim()) end++;
+    const block = lines.slice(start, end);
+    if (!block.length) return null;
+    const rest = lines.slice(end).some((l) => l.trim());
+    let summary;
+    if (block.every((l) => BULLET_RE.test(l))) {
+      summary = block.slice(0, 3).join("\n");
+      if (block.length > 3 || rest) summary += "\n…";
+    } else {
+      const para = block.join("\n");
+      if (para.length > SUMMARY_CHARS) {
+        let cut = para.slice(0, SUMMARY_CHARS);
+        const sp = cut.lastIndexOf(" ");
+        if (sp > 80) cut = cut.slice(0, sp);
+        summary = cut + "…";
+      } else {
+        summary = para;
+        if (rest) summary += " …";
+      }
+    }
+    return summary === String(text || "").trim() ? null : summary;
+  }
+
+  // Body element for a message or job result: full rich render, or the
+  // collapsed summary plus a Show full / Show less toggle. Expansion is
+  // ViewStore state (expandKey), so realtime repaints keep the choice.
+  function buildBodyEl(text, expandKey) {
+    const wrap = document.createElement("div");
+    wrap.className = "body-wrap";
+    const body = document.createElement("div");
+    body.className = "msg-body rich";
+    const full = String(text || "");
+    const summary = ViewStore.areSummariesOn() && full.length > SUMMARY_LIMIT
+      ? summarizeBody(full) : null;
+    const expanded = summary !== null && ViewStore.isBodyExpanded(expandKey);
+    renderRich(body, summary && !expanded ? summary : full);
+    wrap.append(body);
+    if (summary) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "summary-toggle";
+      btn.textContent = expanded ? "Show less" : "Show full";
+      btn.addEventListener("click", () => {
+        if (ViewStore.isBodyExpanded(expandKey)) Actions.collapseBody(expandKey);
+        else Actions.expandBody(expandKey);
+      });
+      wrap.append(btn);
+    }
+    return wrap;
+  }
+
   function buildMsgEl(r) {
     const el = document.createElement("div");
     el.className = "msg";
@@ -107,10 +174,8 @@
     add("agent", r.agent && "agent: " + r.agent);
     add("machine", r.machine && "@ " + r.machine);
     add("time", fmtTime(r.created_at));
-    const body = document.createElement("div");
-    body.className = "msg-body rich";
-    renderRich(body, r.content || ""); // DOM built from text nodes only: agent output is never parsed as HTML
-    el.append(head, body);
+    // DOM built from text nodes only: agent output is never parsed as HTML
+    el.append(head, buildBodyEl(r.content || "", "msg:" + r.id));
     return el;
   }
 
@@ -146,9 +211,8 @@
     const bodyText = job.status === "failed" ? job.error : job.result;
     if (bodyText) {
       const b = document.createElement("div");
-      if (compact) { b.className = "msg-body"; b.textContent = snippet(bodyText, 220); }
-      else { b.className = "msg-body rich"; renderRich(b, bodyText); }
-      el.append(b);
+      if (compact) { b.className = "msg-body"; b.textContent = snippet(bodyText, 220); el.append(b); }
+      else el.append(buildBodyEl(bodyText, "job:" + job.id));
     } else if (job.status === "pending" || job.status === "running") {
       const b = document.createElement("div");
       b.className = "msg-body dim";
@@ -299,6 +363,17 @@
     badge.textContent = active ? String(active) : "";
   });
 
+  pane(
+    [SessionStore, ViewStore],
+    () => (SessionStore.isSignedIn() ? String(ViewStore.areSummariesOn()) : false),
+    () => {
+      const on = ViewStore.areSummariesOn();
+      const btn = $("summaries-toggle");
+      btn.textContent = "Summaries: " + (on ? "On" : "Off");
+      btn.setAttribute("aria-pressed", String(on));
+    },
+  );
+
   // ---------- rendering: status ----------
   pane([SessionStore, ViewStore, ParticipantsStore], when(onTab("status")), () => {
     $("st-machines").replaceChildren(...ParticipantsStore.getMachines().map((m) => {
@@ -378,7 +453,7 @@
     $("dm-presence").textContent = p.lane === null ? "simulated only" : isOnline(p.machine) ? "online" : "offline";
   });
 
-  pane([SessionStore, ViewStore, MessagesStore, JobsStore], when(inDmThread, () => ViewStore.getDmLane()), () => {
+  pane([SessionStore, ViewStore, MessagesStore, JobsStore], when(inDmThread, () => ViewStore.getDmLane(), () => ViewStore.areSummariesOn(), () => ViewStore.getBodyStamp()), () => {
     const p = dmParticipant(ViewStore.getDmLane());
     if (p) fillThread($("dm-messages"), dmRows(p));
   });
@@ -416,11 +491,11 @@
     }));
   });
 
-  pane([SessionStore, ViewStore, MessagesStore], when(inChannel("general")), () => {
+  pane([SessionStore, ViewStore, MessagesStore], when(inChannel("general"), () => ViewStore.areSummariesOn(), () => ViewStore.getBodyStamp()), () => {
     fillThread($("ch-messages"), MessagesStore.getSorted());
   });
 
-  pane([SessionStore, ViewStore, JobsStore], when(inChannel("dispatch")), () => {
+  pane([SessionStore, ViewStore, JobsStore], when(inChannel("dispatch"), () => ViewStore.areSummariesOn(), () => ViewStore.getBodyStamp()), () => {
     const dispatches = JobsStore.getSorted().filter((j) => j.kind === "dispatch");
     $("jobs-list").replaceChildren(...dispatches.map((j) => buildJobEl(j, false)));
   });
@@ -475,8 +550,11 @@
     else Actions.armClear();
   });
 
+  $("summaries-toggle").addEventListener("click", () => Actions.setSummaries(!ViewStore.areSummariesOn()));
+
   // ---------- startup ----------
   fillSelects();
+  Actions.loadSummariesPref(); // device preference: Summaries on/off (default On)
   panes.forEach(paint); // initial full paint
   Actions.watchAuth();
   setInterval(() => Actions.agePresence(), 30000);

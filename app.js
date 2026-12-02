@@ -179,10 +179,25 @@
     return el;
   }
 
+  // Repaint a scrolling list without moving what Isaac is reading.
+  // Near the bottom (<100px from the end) the list sticks to the new
+  // bottom when a reply lands: the only motion he asked for. Scrolled
+  // up, his position is restored. `mode` says where new height lands:
+  // message threads append below the reader, so only a shrink above
+  // (a deleted or collapsed message) shifts the view; the #dispatch
+  // list prepends new jobs at the top, so the full delta applies.
+  function repaintList(el, render, mode) {
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+    const prevTop = el.scrollTop;
+    const prevHeight = el.scrollHeight;
+    render();
+    if (nearBottom) { el.scrollTop = el.scrollHeight; return; }
+    const delta = el.scrollHeight - prevHeight;
+    el.scrollTop = mode === "prepend" ? prevTop + delta : prevTop + Math.min(0, delta);
+  }
+
   function fillThread(box, rows) {
-    const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.replaceChildren(...rows.map(buildMsgEl));
-    if (stick) box.scrollTop = box.scrollHeight;
+    repaintList(box, () => box.replaceChildren(...rows.map(buildMsgEl)), "append");
   }
 
   function buildJobEl(job, compact) {
@@ -497,7 +512,9 @@
 
   pane([SessionStore, ViewStore, JobsStore], when(inChannel("dispatch"), () => ViewStore.areSummariesOn(), () => ViewStore.getBodyStamp()), () => {
     const dispatches = JobsStore.getSorted().filter((j) => j.kind === "dispatch");
-    $("jobs-list").replaceChildren(...dispatches.map((j) => buildJobEl(j, false)));
+    repaintList($("dispatch-wrap"), () => {
+      $("jobs-list").replaceChildren(...dispatches.map((j) => buildJobEl(j, false)));
+    }, "prepend");
   });
 
   // ---------- view switching ----------
@@ -531,7 +548,25 @@
     const text = $("c-text").value.trim();
     if (!text) return;
     const target = inDmThread() ? ViewStore.getDmLane() : $("c-target").value;
-    Actions.sendMessage(text, target, () => { $("c-text").value = ""; });
+    Actions.sendMessage(text, target, () => { $("c-text").value = ""; growComposer(); });
+  });
+
+  // The composer is a wrapping textarea: it grows with the text up to
+  // ~5 lines (120px), then scrolls internally, so it can never push the
+  // header or tab bar out of the fixed shell. Enter sends (the old
+  // single-line behavior); Shift+Enter inserts a line break.
+  function growComposer() {
+    const field = $("c-text");
+    field.style.height = "auto";
+    field.style.height = Math.min(field.scrollHeight, 120) + "px";
+  }
+  $("c-text").addEventListener("input", growComposer);
+  $("c-text").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    e.preventDefault();
+    const form = $("composer");
+    if (form.requestSubmit) form.requestSubmit();
+    else form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
 
   $("dispatch-form").addEventListener("submit", (e) => {

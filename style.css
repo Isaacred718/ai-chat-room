@@ -64,9 +64,10 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { scrollbar-color: var(--surface-3) transparent; scrollbar-width: thin; }
+html { height: 100%; scrollbar-color: var(--surface-3) transparent; scrollbar-width: thin; -webkit-text-size-adjust: 100%; }
 body {
-  margin: 0; height: 100vh; height: 100dvh; overflow: hidden; overscroll-behavior: none;
+  margin: 0; height: 100%; position: fixed; inset: 0; width: 100%;
+  overflow: hidden; overscroll-behavior: none; touch-action: manipulation;
   background: var(--bg); color: var(--text);
   font-family: var(--font-body); font-weight: 500; font-size: 15px; line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
@@ -142,12 +143,16 @@ input[type="email"], input[type="password"], input[type="text"], textarea, selec
   background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: var(--r-md); padding: 10px 16px; min-height: 48px;
 }
-textarea { min-height: 0; resize: vertical; line-height: 1.4; }
+textarea { min-height: 0; resize: vertical; line-height: 1.4; overflow-wrap: anywhere; }
 input:focus, textarea:focus, select:focus { border-color: var(--lime); box-shadow: 0 0 0 3px var(--lime-tint); outline: none; }
 select {
   appearance: none; padding-right: 38px; font-weight: 600;
   background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23b9d2b4' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 14px center;
 }
+
+/* 16px fields at every width: iOS Safari zooms into a focused field
+   rendered smaller than 16px, whatever the viewport meta says. */
+input, textarea, select { font-size: 16px; }
 
 /* ---------- Login ---------- */
 .login { display: flex; align-items: center; justify-content: center; height: 100vh; height: 100dvh; padding: 18px; }
@@ -164,7 +169,7 @@ select {
 .app {
   display: flex; flex-direction: column; gap: 12px;
   width: min(100%, 880px); margin: 0 auto;
-  height: 100vh; height: 100dvh;
+  height: 100%; min-height: 0;
   padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(var(--tabbar-total) + 14px) calc(14px + env(safe-area-inset-left));
 }
 .room-head {
@@ -309,7 +314,7 @@ button.row-item:active { background: var(--surface-2); }
   font-weight: 700; font-size: 0.9rem; white-space: nowrap;
 }
 .composer select { flex: none; max-width: 190px; border-radius: 999px; }
-.composer input { flex: 1; min-width: 0; border-radius: 999px; padding-left: 20px; }
+.composer textarea { flex: 1; min-width: 0; border-radius: 24px; padding: 12px 20px; resize: none; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; line-height: 1.4; max-height: 120px; overflow-y: auto; }
 .composer button { flex: none; }
 .status { flex: none; margin: 0; padding: 0 8px; color: var(--text-3); font-size: 0.9rem; min-height: 1.2em; }
 .status:empty { display: none; }
@@ -320,11 +325,10 @@ button.row-item:active { background: var(--surface-2); }
 /* ---------- Small screens ---------- */
 @media (max-width: 700px) {
   .app { padding: calc(10px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(var(--tabbar-total) + 10px) calc(10px + env(safe-area-inset-left)); }
-  input, textarea, select { font-size: 16px; }
   .room-head .head-note { display: none; }
   .composer { flex-wrap: wrap; }
   .composer select { max-width: none; flex: 1; }
-  .composer input { order: 3; flex-basis: 100%; }
+  .composer textarea { order: 3; flex-basis: 100%; }
   .composer button { order: 2; }
   .composer-to { order: 1; }
 }

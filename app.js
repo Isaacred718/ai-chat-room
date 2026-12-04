@@ -39,10 +39,27 @@
   }
   function renderRich(el, text) {
     let list = null;
+    let quote = null;
+    let code = null; // raw lines collected inside a ``` fence
+    const flushCode = () => {
+      if (!code) return;
+      const block = document.createElement("div");
+      block.className = "rich-code";
+      block.textContent = code.join("\n"); // one text node: never parsed
+      el.append(block);
+      code = null;
+    };
     for (const raw of String(text || "").split("\n")) {
       const line = raw.replace(/\s+$/, "");
+      if (code) {
+        if (/^```/.test(line.trim())) flushCode();
+        else code.push(raw); // verbatim: indentation is content in code
+        continue;
+      }
+      if (/^```/.test(line.trim())) { list = null; quote = null; code = []; continue; }
       const bullet = line.match(/^\s*(?:[-•*]|\d+[.)])\s+(.*)$/);
       if (bullet) {
+        quote = null;
         if (!list) { list = document.createElement("div"); list.className = "rich-list"; el.append(list); }
         const item = document.createElement("div"); item.className = "rich-item";
         const mark = document.createElement("span"); mark.className = "rich-mark";
@@ -54,6 +71,15 @@
         continue;
       }
       list = null;
+      const quoted = line.match(/^\s*>\s?(.*)$/);
+      if (quoted) {
+        if (!quote) { quote = document.createElement("div"); quote.className = "rich-quote"; el.append(quote); }
+        const p = document.createElement("div"); p.className = "rich-line";
+        appendInline(p, quoted[1]);
+        quote.append(p);
+        continue;
+      }
+      quote = null;
       if (!line.trim()) { const gap = document.createElement("div"); gap.className = "rich-gap"; el.append(gap); continue; }
       const p = document.createElement("div"); p.className = "rich-line";
       const h = line.match(/^#{1,6}\s+(.*)$/);
@@ -61,6 +87,7 @@
       else appendInline(p, line);
       el.append(p);
     }
+    flushCode(); // an unterminated fence still renders as a code block
   }
 
   if (!window.supabase || !cfg.SUPABASE_URL) {
@@ -389,6 +416,29 @@
     },
   );
 
+  // ---------- rendering: appearance ----------
+  // The choices themselves live in CSS: this pane only mirrors the
+  // ViewStore object onto the <html> data attributes style.css reads,
+  // and keeps the panel and its options' pressed states in sync.
+  pane(
+    [SessionStore, ViewStore],
+    () => JSON.stringify([ViewStore.getAppearance(), ViewStore.isAppearancePanelOpen()]),
+    () => {
+      const ap = ViewStore.getAppearance();
+      const rootEl = document.documentElement;
+      rootEl.dataset.accent = ap.accent;
+      rootEl.dataset.textSize = ap.textSize;
+      rootEl.dataset.density = ap.density;
+      rootEl.dataset.tint = ap.tint;
+      const open = ViewStore.isAppearancePanelOpen();
+      $("appearance-panel").hidden = !open;
+      $("appearance-toggle").setAttribute("aria-pressed", String(open));
+      document.querySelectorAll(".ap-opt").forEach((b) => {
+        b.setAttribute("aria-pressed", String(ap[b.dataset.ap] === b.dataset.value));
+      });
+    },
+  );
+
   // ---------- rendering: status ----------
   pane([SessionStore, ViewStore, ParticipantsStore], when(onTab("status")), () => {
     $("st-machines").replaceChildren(...ParticipantsStore.getMachines().map((m) => {
@@ -587,9 +637,21 @@
 
   $("summaries-toggle").addEventListener("click", () => Actions.setSummaries(!ViewStore.areSummariesOn()));
 
+  // ---------- appearance ----------
+  $("appearance-toggle").addEventListener("click", () => Actions.setAppearancePanel(!ViewStore.isAppearancePanelOpen()));
+  $("appearance-close").addEventListener("click", () => Actions.setAppearancePanel(false));
+  $("appearance-reset").addEventListener("click", () => Actions.resetAppearance());
+  document.querySelectorAll(".ap-opt").forEach((b) => {
+    b.addEventListener("click", () => Actions.setAppearance({ [b.dataset.ap]: b.dataset.value }));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && ViewStore.isAppearancePanelOpen()) Actions.setAppearancePanel(false);
+  });
+
   // ---------- startup ----------
   fillSelects();
   Actions.loadSummariesPref(); // device preference: Summaries on/off (default On)
+  Actions.loadAppearancePref(); // device preference: appearance (default Lime / Standard / Comfortable / Soft)
   panes.forEach(paint); // initial full paint
   Actions.watchAuth();
   setInterval(() => Actions.agePresence(), 30000);

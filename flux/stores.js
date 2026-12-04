@@ -121,6 +121,8 @@
   let clearArmed = false;
   let statusText = "";
   let summariesOn = true; // device preference; SUMMARIES_SET loads it at startup
+  let appearance = { accent: "lime", textSize: "standard", density: "comfortable", tint: "soft" }; // device preference; APPEARANCE_SET loads it at startup
+  let appearancePanelOpen = false;
   const expandedBodies = new Set(); // "msg:<id>" / "job:<id>" keys shown in full
   let bodyStamp = 0; // bumps on any summary/expansion change so panes repaint
   Flux.ViewStore = createStore((a) => {
@@ -137,6 +139,8 @@
       case T.SUMMARIES_SET: summariesOn = !!a.on; bodyStamp++; return true;
       case T.BODY_EXPANDED: expandedBodies.add(a.key); bodyStamp++; return true;
       case T.BODY_COLLAPSED: expandedBodies.delete(a.key); bodyStamp++; return true;
+      case T.APPEARANCE_SET: appearance = { ...a.appearance }; return true;
+      case T.APPEARANCE_PANEL_SET: appearancePanelOpen = !!a.open; return true;
       case T.THREAD_CLEARED:
       case T.SESSION_CLEARED: expandedBodies.clear(); bodyStamp++; return true;
       default: return false;
@@ -150,5 +154,7 @@
     areSummariesOn: () => summariesOn,
     isBodyExpanded: (key) => expandedBodies.has(key),
     getBodyStamp: () => bodyStamp,
+    getAppearance: () => ({ ...appearance }),
+    isAppearancePanelOpen: () => appearancePanelOpen,
   });
 })(typeof window !== "undefined" ? window : globalThis);

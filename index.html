@@ -8,6 +8,24 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+  <script>
+    // Appearance (room-appearance-v1) is applied before first paint so a
+    // saved accent or reading scale never flashes. flux/actions.js owns
+    // the same key at runtime; keep the value lists in sync with it.
+    try {
+      var savedAppearance = JSON.parse(localStorage.getItem("room-appearance-v1") || "null") || {};
+      var appearanceValues = {
+        accent: ["lime", "mint", "amber", "sky"], textSize: ["standard", "large"],
+        density: ["comfortable", "compact"], tint: ["soft", "none"]
+      };
+      var appearanceDefaults = { accent: "lime", textSize: "standard", density: "comfortable", tint: "soft" };
+      var appearanceRoot = document.documentElement;
+      for (var appearanceKey of Object.keys(appearanceValues)) {
+        appearanceRoot.dataset[appearanceKey] = appearanceValues[appearanceKey].includes(savedAppearance[appearanceKey])
+          ? savedAppearance[appearanceKey] : appearanceDefaults[appearanceKey];
+      }
+    } catch (e) { /* no storage: the CSS defaults apply */ }
+  </script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,7 +47,47 @@
       <h1>AI <span>Chat Room</span></h1>
       <span class="head-note">Live lanes · IDW-2 bridge</span>
       <button id="summaries-toggle" type="button" class="glass-btn summaries-btn" aria-pressed="true">Summaries: On</button>
+      <button id="appearance-toggle" type="button" class="glass-btn summaries-btn" aria-pressed="false">Appearance</button>
     </header>
+
+    <!-- APPEARANCE -->
+    <div id="appearance-panel" class="appearance-panel glass" hidden>
+      <div class="ap-head">
+        <span class="ap-title">Appearance</span>
+        <button id="appearance-close" type="button" class="glass-btn ap-close">Close</button>
+      </div>
+      <div class="ap-group">
+        <span class="ap-label">Accent</span>
+        <div class="ap-seg" role="group" aria-label="Accent">
+          <button type="button" class="ap-opt" data-ap="accent" data-value="lime" aria-pressed="true"><span class="ap-swatch" style="--sw:#8cf23a"></span>Lime</button>
+          <button type="button" class="ap-opt" data-ap="accent" data-value="mint" aria-pressed="false"><span class="ap-swatch" style="--sw:#43e6a8"></span>Mint</button>
+          <button type="button" class="ap-opt" data-ap="accent" data-value="amber" aria-pressed="false"><span class="ap-swatch" style="--sw:#ffb454"></span>Amber</button>
+          <button type="button" class="ap-opt" data-ap="accent" data-value="sky" aria-pressed="false"><span class="ap-swatch" style="--sw:#54b9f5"></span>Sky</button>
+        </div>
+      </div>
+      <div class="ap-group">
+        <span class="ap-label">Text size</span>
+        <div class="ap-seg" role="group" aria-label="Text size">
+          <button type="button" class="ap-opt" data-ap="textSize" data-value="standard" aria-pressed="true">Standard</button>
+          <button type="button" class="ap-opt" data-ap="textSize" data-value="large" aria-pressed="false">Large</button>
+        </div>
+      </div>
+      <div class="ap-group">
+        <span class="ap-label">Density</span>
+        <div class="ap-seg" role="group" aria-label="Density">
+          <button type="button" class="ap-opt" data-ap="density" data-value="comfortable" aria-pressed="true">Comfortable</button>
+          <button type="button" class="ap-opt" data-ap="density" data-value="compact" aria-pressed="false">Compact</button>
+        </div>
+      </div>
+      <div class="ap-group">
+        <span class="ap-label">Message tint</span>
+        <div class="ap-seg" role="group" aria-label="Message tint">
+          <button type="button" class="ap-opt" data-ap="tint" data-value="soft" aria-pressed="true">Soft</button>
+          <button type="button" class="ap-opt" data-ap="tint" data-value="none" aria-pressed="false">None</button>
+        </div>
+      </div>
+      <button id="appearance-reset" type="button" class="glass-btn ap-reset">Reset to defaults</button>
+    </div>
 
     <!-- STATUS -->
     <section id="view-status" class="view scroll-view" hidden>

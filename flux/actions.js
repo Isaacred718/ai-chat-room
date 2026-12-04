@@ -33,6 +33,8 @@
     SUMMARIES_SET: "summaries-set",
     BODY_EXPANDED: "body-expanded",
     BODY_COLLAPSED: "body-collapsed",
+    APPEARANCE_SET: "appearance-set",
+    APPEARANCE_PANEL_SET: "appearance-panel-set",
   });
   const T = ActionTypes;
 
@@ -147,6 +149,55 @@
   const expandBody = (key) => dispatch({ type: T.BODY_EXPANDED, key });
   const collapseBody = (key) => dispatch({ type: T.BODY_COLLAPSED, key });
 
+  // ---------- appearance (device-local view preference) ----------
+  // Accent, text size, density, and message tint, in one object. Same
+  // on-device pattern as Summaries: localStorage key
+  // 'room-appearance-v1', no Supabase I/O. Every field is validated
+  // against its value list; an unrecognized value falls back to that
+  // field's default, so a garbage save can never break the room. The
+  // view mirrors the object onto <html> data attributes and style.css
+  // does the rest; an inline script in index.html applies the same
+  // values before first paint (keep the lists in sync with it).
+  const APPEARANCE_KEY = "room-appearance-v1";
+  const APPEARANCE_DEFAULTS = Object.freeze({
+    accent: "lime", textSize: "standard", density: "comfortable", tint: "soft",
+  });
+  const APPEARANCE_VALUES = Object.freeze({
+    accent: Object.freeze(["lime", "mint", "amber", "sky"]),
+    textSize: Object.freeze(["standard", "large"]),
+    density: Object.freeze(["comfortable", "compact"]),
+    tint: Object.freeze(["soft", "none"]),
+  });
+
+  function sanitizeAppearance(raw) {
+    const out = { ...APPEARANCE_DEFAULTS };
+    if (raw && typeof raw === "object") {
+      for (const k of Object.keys(APPEARANCE_DEFAULTS)) {
+        if (APPEARANCE_VALUES[k].includes(raw[k])) out[k] = raw[k];
+      }
+    }
+    return out;
+  }
+
+  function loadAppearancePref() {
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "null"); }
+    catch { /* storage unavailable or corrupt: use the defaults */ }
+    dispatch({ type: T.APPEARANCE_SET, appearance: sanitizeAppearance(stored) });
+  }
+  function setAppearance(patch) {
+    const next = sanitizeAppearance({ ...Flux.ViewStore.getAppearance(), ...patch });
+    try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next)); }
+    catch { /* storage unavailable: the choice simply is not kept */ }
+    dispatch({ type: T.APPEARANCE_SET, appearance: next });
+  }
+  function resetAppearance() {
+    try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(APPEARANCE_DEFAULTS)); }
+    catch { /* storage unavailable: the choice simply is not kept */ }
+    dispatch({ type: T.APPEARANCE_SET, appearance: { ...APPEARANCE_DEFAULTS } });
+  }
+  const setAppearancePanel = (open) => dispatch({ type: T.APPEARANCE_PANEL_SET, open: !!open });
+
   // ---------- sending ----------
   function machineHint(p) {
     return p.machine === "idw-m1-mac" ? "M1 Mac" : "machine chosen by router";
@@ -215,6 +266,7 @@
     init, signIn, signOut, watchAuth, agePresence,
     selectTab, openDm, openDmList, selectChannel, openChannelList,
     loadSummariesPref, setSummaries, expandBody, collapseBody,
+    loadAppearancePref, setAppearance, resetAppearance, setAppearancePanel,
     sendMessage, sendDispatch, armClear, confirmClear,
   });
 })(typeof window !== "undefined" ? window : globalThis);
